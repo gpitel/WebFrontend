@@ -1,5 +1,5 @@
 import { checkAndFixMas, deepCopy, formatUnit } from 'WebSharedComponents/assets/js/utils.js'
-import { defaultOperatingPointExcitation, defaultOperatingConditions, powerMas } from 'WebSharedComponents/assets/js/defaults.js'
+import { defaultOperatingPointExcitation, defaultOperatingConditions, powerMas, heatsinkInterfaceThermalResistance } from 'WebSharedComponents/assets/js/defaults.js'
 import { WaveformLabel } from 'WebSharedComponents/assets/ts/MAS.ts'
 import Ajv2020 from 'ajv/dist/2020'
 import addFormats from 'ajv-formats'
@@ -7,12 +7,15 @@ import masSchemaBundle from 'WebSharedComponents/assets/js/masSchemas.json'
 import { findOutdatedCoreMaterial, invalidLossDataWarning } from './coreMaterialFreshness.js'
 import { useCoreMaterialNoticeStore } from '../stores/coreMaterialNotice.js'
 import { useRefusedCoreMaterialStore } from '/MagneticBuilder/src/stores/refusedCoreMaterial'
+import { useWindingStudioStore } from '/MagneticBuilder/src/stores/windingStudio'
+import { useWizardInputsStore } from '../stores/wizardInputs'
 import { useLoadCorrectionsStore } from '../stores/loadCorrections.js'
 import { reportNotice } from 'WebSharedComponents/assets/js/notices.js'
 import { describeFailure } from 'WebSharedComponents/assets/js/noticeText.js'
 import { describeMasSchemaErrors } from 'WebSharedComponents/assets/js/masSchemaText.js'
 import { engineUserSettingsSettled, useEngineDiagnosticsStore } from '../stores/engineDiagnostics.js'
 import { stripNulls } from './masNulls.js'
+import { giveCoreShapesTheirCurrentNames } from '/MagneticBuilder/src/components/MagneticBuilder/Core/coreShapeNames.js'
 
 // Map every WaveformLabel enum value by its lowercase, space-free form so legacy
 // documents with pre-1.0 labels ("Triangular", "Flyback Primary", "Rectangular
@@ -373,6 +376,44 @@ function placeWaveformsOnTheirPeriod(mas, corrections) {
 // primary to: a winding stored on another side is put on the primary side (Alf, 2026-10-18), and
 // the correction is reported for the design rather than for an operating point. With more
 // windings the reference cannot be guessed, and MKF's refusal stands.
+// A section margin is [topOrLeft, bottomOrRight]: along the window's height when its sections
+// overlap, along its width when they are contiguous (MKF reads an unset orientation on a
+// rectangular window as overlapping). Winding Studio used to measure its auto margins on the
+// height whatever the orientation, and so stored, on contiguous windows, top/bottom gaps that MKF
+// reads as left/right ones: 11.89 mm of tape beside a section in a 3.08 mm wide window, drawn
+// across the whole core (Alf, 2026-11-05, custom_magnetic (47).json). Margins that cannot fit
+// beside their section in its window are dropped and the drop is reported (Alf, 2026-11-06:
+// "Flag and clear on load").
+function dropMarginsThatDoNotFitTheirWindow(mas, corrections) {
+    const coil = mas?.magnetic?.coil;
+    const sections = coil?.sectionsDescription;
+    if (!Array.isArray(sections)) return;
+    const bobbinParts = Array.isArray(coil.bobbin) ? coil.bobbin : [coil.bobbin];
+    const windows = bobbinParts.flatMap((part) => (typeof part === 'object' && part != null ? part.processedDescription?.windingWindows ?? [] : []));
+    const groups = coil.groupsDescription ?? [];
+    for (const section of sections) {
+        if (section?.type !== 'conduction' || !Array.isArray(section.margin) || !Array.isArray(section.dimensions)) continue;
+        const [before, after] = section.margin;
+        if (!(before > 0 || after > 0)) continue;
+        const windowIndex = section.windingWindow ?? groups.find((group) => group.name === section.group)?.windingWindow ?? 0;
+        const window = windows[windowIndex];
+        // Without the window's size, or on a round window (angular margins), there is nothing to
+        // measure against here; MKF judges those itself.
+        if (window?.width == null || window?.height == null || window.shape === 'round') continue;
+        const contiguous = window.sectionsOrientation === 'contiguous';
+        const span = contiguous ? window.width : window.height;
+        const size = contiguous ? section.dimensions[0] : section.dimensions[1];
+        if (before + size + after <= span * (1 + 1e-3)) continue;
+        const mm = (value) => `${(value * 1000).toFixed(2)} mm`;
+        const message = `section '${section.name}' carried margins of ${mm(before)} and ${mm(after)} ${contiguous ? 'left and right' : 'above and below'} `
+            + `of its ${mm(size)} ${contiguous ? 'width' : 'height'}, in a ${mm(span)} ${contiguous ? 'wide' : 'high'} window`
+            + `${contiguous ? ' of contiguous sections' : ''}; margins that do not fit the window were removed`;
+        section.margin = [0, 0];
+        corrections.push({ operatingPointIndex: null, operatingPointName: null, windingIndex: null, signal: null, message });
+        console.warn(`Imported MAS: ${message}`);
+    }
+}
+
 function putLoneWindingOnThePrimarySide(mas, corrections) {
     const windings = mas?.magnetic?.coil?.functionalDescription;
     if (!Array.isArray(windings) || windings.length !== 1) return;
@@ -382,6 +423,24 @@ function putLoneWindingOnThePrimarySide(mas, corrections) {
     winding.isolationSide = 'primary';
     corrections.push({ operatingPointIndex: null, operatingPointName: null, windingIndex: 0, signal: null, message });
     console.warn(`Imported MAS: ${message}`);
+}
+
+// Since ABT #1611 (2026-10-24) MKF refuses a heatsink without the thermal interface between the core
+// and it, and the web's Heatsink option wrote only the heatsink's own resistance: every design saved
+// with it lost its Core and Coil Info (ABT #2276, a user's PQ 50/50 transformer). Such a heatsink gets
+// the interface the Heatsink option now writes (Alf, 2026-11-05), reported per operating point and
+// editable in Op. Points. Cooling MKF reads as a cold plate (it names a maximum temperature) is left
+// for MKF to refuse by name: the web never wrote one.
+function giveHeatsinksTheirInterface(mas, corrections) {
+    for (const [operatingPointIndex, operatingPoint] of (mas?.inputs?.operatingPoints || []).entries()) {
+        const cooling = operatingPoint?.conditions?.cooling;
+        if (cooling == null || typeof cooling.thermalResistance !== 'number') continue;
+        if (cooling.interfaceThermalResistance != null || cooling.maximumTemperature != null) continue;
+        cooling.interfaceThermalResistance = heatsinkInterfaceThermalResistance;
+        const message = `its heatsink had no interface thermal resistance; set to ${heatsinkInterfaceThermalResistance * 1e4} K·cm²/W (a typical gap pad)`;
+        corrections.push({ operatingPointIndex, operatingPointName: operatingPoint.name ?? null, windingIndex: null, signal: null, message });
+        console.warn(`Imported MAS: '${operatingPoint.name ?? 'operating point'}': ${message}`);
+    }
 }
 
 // Topology names from before the MAS enum sweep (RFC 0007) that the case- and punctuation-
@@ -487,6 +546,8 @@ export function migrateLegacyMas(mas, corrections = []) {
         removeKeysOfOtherWireTypes(winding?.wire, `winding ${windingIndex} wire`);
     }
     putLoneWindingOnThePrimarySide(mas, corrections);
+    dropMarginsThatDoNotFitTheirWindow(mas, corrections);
+    giveHeatsinksTheirInterface(mas, corrections);
     // Distributor prices used to be a bare number; MAS now needs {value, currency}, and the
     // currency of an old price is not in the file. The price is dropped, the distributor kept.
     for (const part of [mas?.magnetic, mas?.magnetic?.core, mas?.magnetic?.coil?.bobbin]) {
@@ -752,6 +813,57 @@ export function prepareMasForImport(mas, corrections = []) {
     return mas;
 }
 
+// Fields of a gap that MKF derives from the core's type and shape (its position and what follows from it).
+const GAP_DERIVED_FIELDS = ['area', 'coordinates', 'distanceClosestNormalSurface', 'distanceClosestParallelSurface', 'sectionDimensions', 'shape'];
+
+function dropDerivedGapFields(functionalDescription) {
+    let dropped = false;
+    for (const gap of (functionalDescription.gapping ?? [])) {
+        for (const derived of GAP_DERIVED_FIELDS) {
+            if (derived in gap) {
+                delete gap[derived];
+                dropped = true;
+            }
+        }
+    }
+    return dropped;
+}
+
+// ABT #2372: the core type follows the shape family (MKF's rule), and MKF refuses a core whose stated
+// type contradicts it. Older builders kept the previous family's type when the user changed family, so
+// designs were saved as, e.g., an EI typed twoPieceSet (web report #193) -- processed as a mirrored E+E,
+// with twice the effective length and volume. Such a core is re-typed from its family, visibly: the
+// change is a load correction (Engine log). Its processed and geometrical descriptions, and the derived
+// fields of its gaps, were computed for the wrong type, so they are dropped for MKF to recompute.
+// A piece-and-plate core's gaps sit at the leg tip, against the plate (MKF places them there). Designs
+// saved before that carry gap positions at mid-leg, so the stored positions of a piece-and-plate core
+// (and what was derived from them) are dropped too, for MKF to place, and the load says so.
+export async function giveCoreTheTypeOfItsFamily(mas, corrections, taskQueueStore) {
+    const functionalDescription = mas?.magnetic?.core?.functionalDescription;
+    const shape = functionalDescription?.shape;
+    if (shape == null || typeof shape !== 'object' || shape.family == null) return;
+    const familyType = await taskQueueStore.getCoreTypeForShapeFamily(shape.family);
+    const coreName = mas.magnetic.core.name ?? shape.name ?? 'the core';
+    if (functionalDescription.type === familyType) {
+        if (familyType !== 'pieceAndPlate') return;
+        if (!dropDerivedGapFields(functionalDescription)) return;
+        const message = `core '${coreName}' is a piece-and-plate core, whose gaps sit at the leg tip, against the plate; `
+            + `the gap positions stored with it were dropped, and the engine placed its gaps there`;
+        corrections.push({ operatingPointIndex: null, operatingPointName: null, windingIndex: null, signal: null, message });
+        console.warn(`Imported MAS: ${message}`);
+        return;
+    }
+    const legTip = familyType === 'pieceAndPlate' ? ', with its gaps at the leg tip, against the plate' : '';
+    const message = `core '${coreName}' (shape family '${shape.family}') was stored as '${functionalDescription.type}', but a '${shape.family}' core is a '${familyType}'; `
+        + `it was loaded as a '${familyType}', and its effective parameters, geometry and gaps were recomputed for that type${legTip}`;
+    functionalDescription.type = familyType;
+    delete mas.magnetic.core.processedDescription;
+    delete mas.magnetic.core.geometricalDescription;
+    dropDerivedGapFields(functionalDescription);
+    corrections.push({ operatingPointIndex: null, operatingPointName: null, windingIndex: null, signal: null, message });
+    console.warn(`Imported MAS: ${message}`);
+}
+
 export async function loadMasIntoApp(doc, { masStore, stateStore, userStore, taskQueueStore, router, route }) {
     const notMas = describeNonMasDocument(doc);
     if (notMas != null) {
@@ -780,6 +892,19 @@ export async function loadMasIntoApp(doc, { masStore, stateStore, userStore, tas
     // Every engine call below must see the user's engine settings (material-data extrapolation).
     await engineUserSettingsSettled();
     await completeHarmonicsOnlySignals(newMas, taskQueueStore);
+    // A shape the catalogue has renamed (its old name kept as an alias) is loaded under its current
+    // name, as MKF resolves it, so the builder's shape list shows it (ABT #2410, #2413).
+    // A name the catalogue does not know at all is kept, and the design opens from its stored dimensions.
+    const shapeNames = await giveCoreShapesTheirCurrentNames(newMas, taskQueueStore);
+    const shapeMessages = [
+        ...shapeNames.renames.map(({ from, to }) => `core shape '${from}' is now called '${to}' in the catalogue; the design was loaded with that name`),
+        ...shapeNames.unknown.map(({ name, reason }) => `core shape '${name}' is not in the catalogue (${reason}); the design keeps it and its stored dimensions`),
+    ];
+    for (const message of shapeMessages) {
+        corrections.push({ operatingPointIndex: null, operatingPointName: null, windingIndex: null, signal: null, message });
+        console.warn(`Imported MAS: ${message}`);
+    }
+    await giveCoreTheTypeOfItsFamily(newMas, corrections, taskQueueStore);
 
     const response = await checkAndFixMas(newMas, taskQueueStore);
 
@@ -920,6 +1045,11 @@ export async function loadMasIntoApp(doc, { masStore, stateStore, userStore, tas
     }
 
     masStore.resetMas();
+    // A loaded file is a new design: section rectangles drawn in the Winding Studio on the previous one
+    // (kept by section name) must not be re-imposed on its winds (ABT #2301).
+    useWindingStudioStore().clearCustomSectionRects();
+    // Nor is it any wizard's hand-off: a wizard's later run must not offer to update it (ABT #2304).
+    useWizardInputsStore().handOffByWizard = {};
     masStore.mas = autocompletedMas;
     coreMaterialNotice.set(outdatedCoreMaterial);
     if (lossDataWarning != null) {

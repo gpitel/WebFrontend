@@ -6,7 +6,7 @@ import InfoTip from '../InfoTip.vue'
 import { roundWithDecimals, deepCopy, combinedStyle } from 'WebSharedComponents/assets/js/utils.js'
 
 import Dimension from 'WebSharedComponents/DataInput/Dimension.vue'
-import { defaultOperatingPointExcitation, defaultPrecision, defaultSinusoidalNumberPoints, minimumMaximumScalePerParameter } from 'WebSharedComponents/assets/js/defaults.js'
+import { defaultOperatingPointExcitation, defaultPrecision, defaultSinusoidalNumberPoints, minimumMaximumScalePerParameter, heatsinkInterfaceThermalResistance } from 'WebSharedComponents/assets/js/defaults.js'
 import { tooltipsMagneticSynthesisOperatingPoints } from 'WebSharedComponents/assets/js/texts.js'
 
 import Text from 'WebSharedComponents/DataInput/Text.vue'
@@ -67,6 +67,7 @@ export default {
             blockingRebounds,
             localData,
             coolingUi,
+            heatsinkInterfaceThermalResistance,
         }
     },
     computed: {
@@ -95,8 +96,11 @@ export default {
 
             this.errorMessages = "";
             for (var operatingPointIndex = 0; operatingPointIndex < this.masStore.mas.inputs.operatingPoints.length; operatingPointIndex++) {
-                if (this.$stateStore.operatingPoints.modePerPoint[this.currentOperatingPointIndex] !== this.$stateStore.OperatingPointsMode.Manual && this.$stateStore.operatingPoints.modePerPoint[this.currentOperatingPointIndex] !== this.$stateStore.OperatingPointsMode.CircuitSimulatorImport && this.$stateStore.operatingPoints.modePerPoint[this.currentOperatingPointIndex] !== this.$stateStore.OperatingPointsMode.HarmonicsList) {
+                // Every point needs a mode, not just the one on screen.
+                const mode = this.$stateStore.operatingPoints.modePerPoint[operatingPointIndex];
+                if (mode !== this.$stateStore.OperatingPointsMode.Manual && mode !== this.$stateStore.OperatingPointsMode.CircuitSimulatorImport && mode !== this.$stateStore.OperatingPointsMode.HarmonicsList) {
                     allSet = false;
+                    this.errorMessages += "Choose how to define operating point " + this.masStore.mas.inputs.operatingPoints[operatingPointIndex]?.name + ".\n"
                 }
                 if (this.masStore.mas.inputs.operatingPoints[operatingPointIndex] == null) {
                     allSet = false;
@@ -222,6 +226,7 @@ export default {
                     // MAS cooling velocity is a 2- or 3-component vector; MKF uses its magnitude.
                     airVelocity: (Array.isArray(cooling?.velocity) && cooling.velocity.length > 0) ? Math.hypot(...cooling.velocity) : 2,
                     thermalResistance: cooling?.thermalResistance != null ? cooling.thermalResistance : 10,
+                    interfaceThermalResistance: cooling?.interfaceThermalResistance != null ? cooling.interfaceThermalResistance : heatsinkInterfaceThermalResistance,
                 };
             });
         },
@@ -239,7 +244,9 @@ export default {
                 };
             }
             else if (ui.coolingMode == 'Heatsink') {
-                conditions.cooling = { thermalResistance: ui.thermalResistance };
+                // MKF refuses a heatsink without the interface between the core and it (ABT #1611); the
+                // Heatsink option always writes one (ABT #2276).
+                conditions.cooling = { thermalResistance: ui.thermalResistance, interfaceThermalResistance: ui.interfaceThermalResistance };
             }
             else {
                 conditions.cooling = null;
@@ -302,7 +309,12 @@ export default {
             try {
                 const rebuilt = await Promise.all(descriptors.map(async (signalDescriptor) => {
                     const signal = excitation[signalDescriptor];
-                    if (signal.processed.label != "custom") {
+                    if (signal?.processed == null) {
+                        // Defined by its harmonics only (harmonics list): there are no processed
+                        // values to build a waveform from, so this signal is not rebuilt.
+                        return null;
+                    }
+                    if (signal.processed.label != "custom" && !(await this.processedDescribesWaveform(signal))) {
                         const waveform = await this.taskQueueStore.createWaveform(signal.processed, frequency);
                         if (waveform.data.length == 0) {
                             return null;
@@ -343,6 +355,30 @@ export default {
             }
 
         },
+        // Whether a signal's processed values are still the ones its stored waveform yields,
+        // i.e. nobody has edited them since they were derived from it. Such a waveform is
+        // the signal's source of truth and is never re-synthesised from them: an imported
+        // (CSV / simulator) current that MKF labels 'triangular' would otherwise be replaced
+        // by the ideal 3-point triangle of the same peak to peak, dropping every imported
+        // sample. Compared: the values the manual editor lets the user change.
+        async processedDescribesWaveform(signal) {
+            if (signal.waveform?.data == null || signal.waveform.data.length == 0) {
+                return false;
+            }
+            const derived = await this.taskQueueStore.calculateBasicProcessedData(signal.waveform);
+            const stored = signal.processed;
+            if (derived.label != stored.label) {
+                return false;
+            }
+            const scale = Math.max(Math.abs(stored.peakToPeak ?? 0), Math.abs(derived.peakToPeak ?? 0));
+            return ['peakToPeak', 'offset', 'dutyCycle'].every((key) => {
+                if (stored[key] == null || derived[key] == null) {
+                    return stored[key] == null && derived[key] == null;
+                }
+                const tolerance = 1e-6 * (key == 'dutyCycle' ? 1 : Math.max(scale, Math.abs(stored[key]), Math.abs(derived[key])));
+                return Math.abs(stored[key] - derived[key]) <= tolerance;
+            });
+        },
         async convertFromWaveformToProcessed(operatingPointIndex, windingIndex, signalDescriptor) {
             var waveform = this.masStore.mas.inputs.operatingPoints[operatingPointIndex].excitationsPerWinding[windingIndex][signalDescriptor].waveform;
 
@@ -370,11 +406,27 @@ export default {
             this.$stateStore.operatingPoints.modePerPoint[this.currentOperatingPointIndex] = this.defaultMode;
             this.emitCanContinue();
         },
+        // Web bug reports #189/#190: any point can be removed, whatever its mode, as long as
+        // one is left. The store drops the point's mode with it; the cooling view model is
+        // dropped here, so every later card keeps its own.
         removePoint(index) {
-            if (index < this.currentOperatingPointIndex) {
+            const numberOperatingPoints = this.masStore.mas.inputs.operatingPoints.length;
+            if (numberOperatingPoints <= 1) {
+                throw new Error("The only operating point cannot be removed: a design needs one.");
+            }
+            if (index < 0 || index >= numberOperatingPoints) {
+                throw new Error("There is no operating point " + (index + 1) + " to remove; the design has " + numberOperatingPoints + ".");
+            }
+            const removingCurrent = index == this.currentOperatingPointIndex;
+            if (index < this.currentOperatingPointIndex || (removingCurrent && index == numberOperatingPoints - 1)) {
                 this.currentOperatingPointIndex -= 1;
             }
+            this.coolingUi.splice(index, 1);
             this.$stateStore.removeOperatingPoint(index);
+            if (removingCurrent) {
+                // The point that takes its place opens the way selecting it does.
+                this.selectOperatingPoint(this.currentOperatingPointIndex);
+            }
             this.emitCanContinue();
         },
         importedWaveform() {
@@ -468,7 +520,31 @@ export default {
                 </div>
                 <div class="op-card" :class="{ 'op-card-active': operatingPointIndex == currentOperatingPointIndex }" v-for="(operatingPoint, operatingPointIndex) in masStore.mas.inputs.operatingPoints" :key="operatingPointIndex">
 
-                    <span v-if="$stateStore.operatingPoints.modePerPoint[operatingPointIndex] == null" class="op-card-pending"> Choose a mode for this operating point first <i class="pi pi-arrow-right op-card-pending-arrow"></i> </span>
+                    <!-- A point without a mode still gets its Remove / Select buttons (web bug
+                         reports #189/#190: a mode-less point could be neither selected nor removed). -->
+                    <div v-if="$stateStore.operatingPoints.modePerPoint[operatingPointIndex] == null" class="op-card-body">
+                        <span class="op-card-pending"> Choose a mode for this operating point first <i class="pi pi-arrow-right op-card-pending-arrow"></i> </span>
+                        <div class="op-card-actions">
+                            <button
+                                v-if="masStore.mas.inputs.operatingPoints.length > 1"
+                                :data-cy="dataTestLabel + '-remove-operating-point-' + operatingPointIndex + '-button'"
+                                class="op-btn op-btn-danger"
+                                @click="removePoint(operatingPointIndex)"
+                            >
+                                <i class="pi pi-trash"></i>
+                                <span>Remove</span>
+                            </button>
+                            <button
+                                v-if="currentOperatingPointIndex != operatingPointIndex"
+                                :data-cy="dataTestLabel + '-select-operating-point-' + operatingPointIndex + '-button'"
+                                class="op-btn op-btn-primary"
+                                @click="selectOperatingPoint(operatingPointIndex)"
+                            >
+                                <i class="pi pi-pencil"></i>
+                                <span>Select</span>
+                            </button>
+                        </div>
+                    </div>
                     <div v-else class="op-card-body">
                         <Text
                             class="op-name"
@@ -562,6 +638,28 @@ export default {
                             :valueBgColor="$styleStore.operatingPoints.inputValueBgColor"
                             :textColor="$styleStore.operatingPoints.inputTextColor"
                         />
+                        <!-- Area-specific, as MKF reads it; shown in K*cm^2/W so the value reads as a pad's datasheet figure. -->
+                        <Dimension class="op-cooling op-field"
+                            v-if="coolingUi[operatingPointIndex] && coolingUi[operatingPointIndex].coolingMode == 'Heatsink'"
+                            :name="'interfaceThermalResistance'"
+                            :tooltip="tooltipsMagneticSynthesisOperatingPoints['interfaceThermalResistance']"
+                            :replaceTitle="'Interface thermal resistance'"
+                            :altUnit="'K·cm²/W'"
+                            :visualScale="10000"
+                            :dataTestLabel="dataTestLabel + '-ConditionsHeatsinkInterfaceRth'"
+                            :min="1e-7"
+                            :max="1e-1"
+                            :defaultValue="heatsinkInterfaceThermalResistance"
+                            v-model="coolingUi[operatingPointIndex]"
+                            @update="updateCooling(operatingPointIndex)"
+                            :labelWidthProportionClass="'col-12 md:col-3'"
+                            :valueWidthProportionClass="'col-12 md:col-9'"
+                            :valueFontSize="$styleStore.operatingPoints.inputFontSize"
+                            :labelFontSize="$styleStore.operatingPoints.inputFontSize"
+                            :labelBgColor="$styleStore.operatingPoints.operatingPointBgColor"
+                            :valueBgColor="$styleStore.operatingPoints.inputValueBgColor"
+                            :textColor="$styleStore.operatingPoints.inputTextColor"
+                        />
                         <div v-if="!masStore.hasMirroredWindings && currentOperatingPointIndex == operatingPointIndex" class="op-windings-title">Windings</div>
                         <div
                             v-if="masStore.hasMirroredWindings"
@@ -621,8 +719,9 @@ export default {
                                 <i :class="currentWindingIndex == windingIndex ? 'pi pi-eye' : 'pi pi-file-plus'"></i>
                             </button>
                         </div>
-                        <div v-else class="op-card-actions">
+                        <div class="op-card-actions">
                             <button
+                                v-if="masStore.mas.inputs.operatingPoints.length > 1"
                                 :data-cy="dataTestLabel + '-remove-operating-point-' + operatingPointIndex + '-button'"
                                 class="op-btn op-btn-danger"
                                 @click="removePoint(operatingPointIndex)"
@@ -631,6 +730,7 @@ export default {
                                 <span>Remove</span>
                             </button>
                             <button
+                                v-if="masStore.hasMirroredWindings || currentOperatingPointIndex != operatingPointIndex"
                                 :data-cy="dataTestLabel + '-select-operating-point-' + operatingPointIndex + '-button'"
                                 class="op-btn op-btn-primary"
                                 @click="selectOperatingPoint(operatingPointIndex)"

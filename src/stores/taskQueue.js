@@ -2364,6 +2364,40 @@ export const useTaskQueueStore = defineStore('taskQueue', {
             return waveforms;
         },
 
+        // ABT #2372: the MAS core type a shape family is built as (EI -> pieceAndPlate, E -> twoPieceSet,
+        // T -> toroidal, ...), from MKF's single family -> type rule. Same contract as MagneticBuilder's.
+        async getCoreTypeForShapeFamily(family) {
+            const mkf = await waitForMkf();
+            await mkf.ready;
+            const result = await mkf.get_core_type_for_shape_family(String(family));
+            if (result.startsWith('Exception')) {
+                throw new Error(result);
+            }
+            return result;
+        },
+
+        // The current catalogue name of a core shape, as MKF resolves it: MAS renames shapes and keeps
+        // the old name as an alias, so a design may name its shape by a name the catalogue replaced.
+        // Throws what MKF answers for a name it does not know.
+        async getCurrentShapeName(shapeName) {
+            const mkf = await waitForMkf();
+            await mkf.ready;
+            const result = await mkf.get_shape_data(String(shapeName));
+            // A name the catalogue does not know at all is answered, not thrown: the design keeps it
+            // and its stored dimensions (old MAS always loads). Any other engine failure throws.
+            if (result.startsWith('Exception') && result.includes('[CORE_SHAPE_NOT_FOUND]')) {
+                return { found: false, reason: result };
+            }
+            if (result.startsWith('Exception')) {
+                throw new Error(result);
+            }
+            const name = JSON.parse(result).name;
+            if (typeof name !== 'string' || name === '') {
+                throw new Error(`MKF returned core shape '${shapeName}' without a name`);
+            }
+            return { found: true, name };
+        },
+
         // ==========================================
         // Core Studio (/core_studio) wrappers
         // ==========================================
