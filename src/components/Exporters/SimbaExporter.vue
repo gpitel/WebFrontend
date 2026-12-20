@@ -7,6 +7,8 @@ import { useTaskQueueStore } from '../../stores/taskQueue'
 
 export default {
     props: {
+        // The button's text where the page already says what the file is (Release).
+        label: { type: String, default: null },
         dataTestLabel: {
             type: String,
             default: '',
@@ -50,6 +52,7 @@ export default {
             fr.onload = async e => {
                 const jsimba = e.target.result
 
+                this.exported = true
                 try {
                     var subcircuit = await this.taskQueueStore.exportMagneticAsSubcircuit(this.magnetic, this.temperature, "SIMBA", jsimba);
                     const filename = name.split(".")[0];
@@ -61,6 +64,8 @@ export default {
 
                 } catch (error) {
                     console.error(error);
+                } finally {
+                    this.exported = false
                 }
             }
         },
@@ -72,9 +77,10 @@ export default {
 
             }
             else {
+                // The export can take several seconds: the button stays disabled, with a spinner,
+                // until the file has been produced (ABT #2582).
                 this.exported = true
-                setTimeout(() => this.createSimbaSubcircuit(), 20);
-                setTimeout(() => this.exported = false, 2000);
+                this.createSimbaSubcircuit().finally(() => { this.exported = false });
             }
         },
         async createSimbaSubcircuit() {
@@ -104,7 +110,8 @@ export default {
             :class="classProp"
             @click="onClick"
         >
-            {{attachToFile? 'Attach magnetic subcircuit to Simba simulation' : 'Download magnetic subcircuit for Simba'}} 
+            <i v-if="exported" class="pi pi-spin pi-spinner mr-2" aria-hidden="true"></i>
+            {{ label ?? (attachToFile? 'Attach magnetic subcircuit to Simba simulation' : 'Download magnetic subcircuit for Simba') }} 
         </button>
     </div>
 </template>

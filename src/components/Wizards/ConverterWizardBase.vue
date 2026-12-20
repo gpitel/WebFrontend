@@ -1,10 +1,11 @@
 <script>
 import ConverterWaveformVisualizer from './ConverterWaveformVisualizer.vue'
-import { recordDesign } from 'WebSharedComponents/assets/js/telemetry.js'
+import { recordDesign, recordFailure, TELEMETRY_ERROR_CODES } from 'WebSharedComponents/assets/js/telemetry.js'
 import { useTaskQueueStore } from '../../stores/taskQueue'
 import { useWizardInputsStore } from '../../stores/wizardInputs'
 import { useAdviseCacheStore } from '../../stores/adviseCache'
 import { toTitleCase } from 'WebSharedComponents/assets/js/utils.js'
+import { windingNamesFromEngine } from 'WebSharedComponents/assets/js/windingNames'
 /**
  * ConverterWizardBase - Base layout + common logic for all converter wizards.
  * Child wizards access common methods via this.$refs.base.methodName().
@@ -399,6 +400,8 @@ export default {
       } catch (error) {
         console.error(`Error in ${mode} waveform action:`, error);
         wizard.waveformError = error.message || `Failed to get ${mode} waveforms`;
+        // ABT #3504. No design attached: the run's inputs are the wizard's, not a MAS.
+        recordFailure({ error_code: TELEMETRY_ERROR_CODES.WIZARD_RUN_FAILED, source: `wizard/${this.title}/${mode}`, mas: null, error });
         // Whatever is still on screen came from an earlier run: mark it, never let it pass
         // for the answer to the inputs that just failed (ABT #1520).
         this.lastRunError = wizard.waveformError;
@@ -808,15 +811,20 @@ export default {
           for (const [sig, th] of [['current', 0.1], ['voltage', 0.3]]) {
             if (exc[sig]?.waveform) {
               try {
-                if (!exc[sig].harmonics?.amplitudes?.length) {
-                  exc[sig].harmonics = await tqs.calculateHarmonics(exc[sig].waveform, freq);
-                  const mi = await tqs.getMainHarmonicIndexes(exc[sig].harmonics, th, 1);
-                  const ph = { amplitudes: [exc[sig].harmonics.amplitudes[0]], frequencies: [exc[sig].harmonics.frequencies[0]] };
-                  for (const i of mi) { ph.amplitudes.push(exc[sig].harmonics.amplitudes[i]); ph.frequencies.push(exc[sig].harmonics.frequencies[i]); }
+                // The summary (effective frequencies, THD) is computed from the waveform's full
+                // harmonic set (Alf, 2026-12-02): computed from the pruned set it understated a
+                // rectangular voltage by half (Buck: 225 kHz against 465 kHz). Only the stored
+                // harmonics are pruned, with MKF's main-harmonic selection, for the loss calculation.
+                const harmonicsGiven = exc[sig].harmonics?.amplitudes?.length > 0;
+                const fullHarmonics = harmonicsGiven ? exc[sig].harmonics : await tqs.calculateHarmonics(exc[sig].waveform, freq);
+                if (!harmonicsGiven) {
+                  const mi = await tqs.getMainHarmonicIndexes(fullHarmonics, th, 1);
+                  const ph = { amplitudes: [fullHarmonics.amplitudes[0]], frequencies: [fullHarmonics.frequencies[0]] };
+                  for (const i of mi) { ph.amplitudes.push(fullHarmonics.amplitudes[i]); ph.frequencies.push(fullHarmonics.frequencies[i]); }
                   exc[sig].harmonics = ph;
                 }
                 if (!exc[sig].processed?.rms) {
-                  const pr = await tqs.calculateProcessed(exc[sig].harmonics, exc[sig].waveform);
+                  const pr = await tqs.calculateProcessed(fullHarmonics, exc[sig].waveform);
                   exc[sig].processed = { ...pr, label: "custom" };
                 }
                 else if (exc[sig].processed.effectiveFrequency == null) {
@@ -826,7 +834,7 @@ export default {
                   // straight to the builder, which then refused every AC figure of the wire
                   // (Wire Info's Jeff read as negative micro-amperes, ABT #2277). The engine's
                   // own fields are kept; only the ones it leaves out are completed.
-                  const pr = await tqs.calculateProcessed(exc[sig].harmonics, exc[sig].waveform);
+                  const pr = await tqs.calculateProcessed(fullHarmonics, exc[sig].waveform);
                   for (const key of ['effectiveFrequency', 'acEffectiveFrequency', 'thd']) {
                     if (exc[sig].processed[key] == null) {
                       if (pr[key] == null) {
@@ -880,7 +888,12 @@ export default {
         ops = await this.processSimulatedOperatingPoints(ops, wi.taskQueueStore || this.$taskQueueStore);
         const coilNames = wi.masStore.mas.magnetic.coil.functionalDescription.map((winding) => winding.name);
         const newNames = ops[0].excitationsPerWinding.map((excitation) => excitation.name);
-        if (JSON.stringify(coilNames) !== JSON.stringify(newNames)) {
+        // A design handed off before ABT #3580 still has the engine's names ("Secondary 0"): the same
+        // windings. It keeps them, and the new excitations take them.
+        if (JSON.stringify(windingNamesFromEngine(coilNames)) === JSON.stringify(newNames)) {
+          ops = ops.map((op) => ({ ...op, excitationsPerWinding: op.excitationsPerWinding.map((excitation, index) => ({ ...excitation, name: coilNames[index] })) }));
+        }
+        else {
           throw new Error(`The design has the windings ${coilNames.join(', ')}, but these inputs give `
             + `${newNames.join(', ')}. Use "Design Magnetic" to start a new design from them.`);
         }
@@ -1074,6 +1087,7 @@ export default {
         return { success: true, operatingPoints: ops, designRequirements: dr };
       } catch (e) { 
         console.error('processWizardData:', e); 
+        recordFailure({ error_code: TELEMETRY_ERROR_CODES.WIZARD_RUN_FAILED, source: `wizard/${this.title}/design_magnetic`, mas: null, error: e });
         return { success: false, error: e.message }; 
       }
     },
@@ -1458,6 +1472,13 @@ export default {
         <slot name="col1-footer" :catalogMode="catalogMode" :resultsStale="resultsStale">
           <!-- Wizard can place action buttons here -->
         </slot>
+        <!-- Next to the button it blocks: a disabled Design Magnetic must say why (bug report 204, users
+             clicked it and saw nothing happen; the banner over the waveforms is out of sight here). -->
+        <div v-if="resultsStale" class="design-blocked-reason mt-1" role="status" data-cy="wizard-design-magnetic-blocked-reason">
+          <i class="pi pi-info-circle mr-1"></i>
+          <span v-if="resultsStaleReason === 'failed'">Design Magnetic is off: the last run failed. Fix the inputs and run Analytical or Simulated again.</span>
+          <span v-else>Design Magnetic is off: the inputs changed since these results. Run Analytical or Simulated again.</span>
+        </div>
         <!-- ABT #2304: this wizard's latest run is not in the design it handed off. -->
         <div v-if="designUpdateAvailable || designUpdateError || designUpdateDone" class="compact-card mt-2" data-cy="wizard-update-design-card">
           <div class="compact-body">
@@ -1519,8 +1540,8 @@ export default {
 
           <!-- Waveforms Card -->
           <div class="compact-card simulation-card" :class="'h-100'">
-            <div class="compact-header d-flex justify-content-between align-items-center">
-              <span><i class="pi pi-volume-up mr-1"></i>Waveforms</span>
+            <div class="compact-header d-flex flex-wrap justify-content-between align-items-center gap-1">
+              <span class="text-nowrap"><i class="pi pi-volume-up mr-1"></i>Waveforms</span>
               <div class="d-flex align-items-center gap-2">
                 <!-- Periods Selector -->
                 <div v-if="showPeriodsSelector" class="periods-selector">
@@ -1646,7 +1667,7 @@ export default {
             >
               <i class="pi pi-copy"></i>
             </button>
-            <pre class="p-3 rounded" :style="{ background: 'rgba(var(--p-black-rgb), 0.5)', color: 'var(--p-light)', maxHeight: '60vh', overflow: 'auto', fontSize: '0.75rem', fontFamily: 'monospace', border: '1px solid rgba(var(--p-white-rgb), 0.1)', paddingTop: '40px' }"><code>{{ spiceCode }}</code></pre>
+            <pre class="p-3 rounded" :style="{ background: 'rgba(var(--p-black-rgb), 0.5)', color: 'var(--p-white)', maxHeight: '60vh', overflow: 'auto', fontSize: '0.75rem', fontFamily: 'monospace', border: '1px solid rgba(var(--p-white-rgb), 0.1)', paddingTop: '40px' }"><code>{{ spiceCode }}</code></pre>
           </div>
         </div>
         <div class="modal-footer" :style="{ borderTop: '1px solid rgba(var(--p-white-rgb), 0.1)' }">
@@ -1662,6 +1683,25 @@ export default {
 </template>
 
 <style>
+/* Wizard fields carry full names (design-flow P11: the short labels were cleaned in the move). A name longer than
+   the label column wraps to a second line instead of being cut to "Minimum freque...". */
+.wizard-container .dim-label,
+.wizard-container .dim-ro-label {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.15;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+/* An output's voltage and current share one row: the name keeps its longest word whole and the number gets the
+   rest (ABT #3580: "Voltage" broke into "Voltag / e"). */
+.wizard-container .pod-dim .dim-label {
+  flex: 0 0 min-content;
+  max-width: none;
+  overflow-wrap: normal;
+}
+
 .wizard-container { max-width: 1800px; margin: 0 auto; }
 
 /* Header Styles */
@@ -1769,6 +1809,7 @@ export default {
 /* Results that no longer answer for the current inputs (ABT #1520) */
 .results-stale { opacity: 0.4; filter: grayscale(1); transition: opacity 0.15s ease, filter 0.15s ease; }
 .results-stale-banner { background: rgb(from var(--p-warning) r g b / 0.12); border: 1px solid rgb(from var(--p-warning) r g b / 0.5); border-radius: 6px; color: var(--p-warning); font-size: 0.8rem; font-weight: 500; padding: 6px 10px; }
+.design-blocked-reason { color: var(--p-warning); font-size: 0.75rem; text-align: right; }
 .results-stale-tag { color: var(--p-warning); font-size: 0.7rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.03em; }
 
 /* Form check */

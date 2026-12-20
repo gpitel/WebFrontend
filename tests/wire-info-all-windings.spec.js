@@ -3,6 +3,7 @@
  * another winding showed zeros marked Outdated (Alf, 2026-11-05). Resimulate now computes every
  * winding's Wire Info, and switching shows that winding's result while its inputs are unchanged.
  */
+import { loadMasFile } from './utils/flowDriver.js';
 import { test, expect } from './_coverage.js';
 import { BASE_URL } from './utils/index.js';
 
@@ -12,7 +13,7 @@ test('WIRE-INFO-ALL: after Resimulate every winding shows its Wire Info, not Out
   test.setTimeout(180000);
   await page.goto(`${BASE_URL}/`, { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => document.querySelector('#app')?.__vue_app__ != null);
-  await page.locator('[data-cy="Header-Load-MAS-file-button"]').setInputFiles(FIXTURE);
+  await loadMasFile(page, FIXTURE);
   await page.waitForURL('**/magnetic_tool**', { timeout: 120000 });
 
   const wireInfo = page.locator('.wireinfo-panel').first();
@@ -24,7 +25,7 @@ test('WIRE-INFO-ALL: after Resimulate every winding shows its Wire Info, not Out
   await page.locator('[data-cy$="resimulate-button"]').first().click();
   await expect(wireInfo.locator('.wireinfo-outdated-badge'), 'winding 1 computed').toHaveCount(0, { timeout: 60000 });
 
-  for (const winding of ['Winding 2', 'Winding 3']) {
+  for (const winding of ['Secondary 12V', 'Secondary 3.3V']) {
     // The wire card's winding tabs come first in the page.
     await page.getByText(winding, { exact: true }).first().click();
     await expect(wireInfo.locator('.wireinfo-outdated-badge'), `${winding} is not Outdated`).toHaveCount(0, { timeout: 30000 });

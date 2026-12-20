@@ -1,4 +1,7 @@
 import { createRouter, createWebHistory } from 'vue-router'
+import { isBench } from '../assets/js/designFlow.js'
+import { useStateStore } from '../stores/state'
+import { useLocalDesignsStore } from '../stores/localDesigns'
 
 const routes = [
     {
@@ -35,6 +38,49 @@ const routes = [
         path: '/magnetic_tool',
         name: 'MagneticTool',
         component: () => import('../views/MagneticTool.vue')
+    },
+    {
+        // The Build bench of the design-flow redesign. Reached only when the easter egg in the footer
+        // switched this browser to the bench; otherwise the classic builder opens.
+        path: '/build',
+        name: 'BuildBench',
+        component: () => import('../views/BuildBench.vue'),
+        beforeEnter: () => (isBench() ? true : { path: '/magnetic_tool' }),
+    },
+    {
+        // The Specify stage of the design-flow redesign (P11), on the same switch as the bench.
+        path: '/specify',
+        name: 'SpecifyStage',
+        component: () => import('../views/SpecifyStage.vue'),
+        beforeEnter: () => (isBench() ? true : { path: '/wizards_landing' }),
+    },
+    {
+        // The Library of the design-flow redesign (P15): shapes, materials, wires and catalogue parts.
+        path: '/library',
+        name: 'LibraryPage',
+        component: () => import('../views/LibraryPage.vue'),
+        beforeEnter: () => (isBench() ? true : { path: '/catalog' }),
+    },
+    {
+        // The Release stage of the design-flow redesign (P14): every download in one place.
+        path: '/release',
+        name: 'ReleaseStage',
+        component: () => import('../views/ReleaseStage.vue'),
+        beforeEnter: () => (isBench() ? true : { path: '/magnetic_tool' }),
+    },
+    {
+        // The Verify stage of the design-flow redesign (P13): the design checked whole.
+        path: '/verify',
+        name: 'VerifyStage',
+        component: () => import('../views/VerifyStage.vue'),
+        beforeEnter: () => (isBench() ? true : { path: '/magnetic_tool' }),
+    },
+    {
+        // The Explore stage of the design-flow redesign (P12): candidates, compare, cores like the design's.
+        path: '/explore',
+        name: 'ExploreStage',
+        component: () => import('../views/ExploreStage.vue'),
+        beforeEnter: () => (isBench() ? true : { path: '/magnetic_tool' }),
     },
     {
         // Winding Studio dev harness (winding-studio feature branch): mounts
@@ -180,6 +226,25 @@ const routes = [
 const router = createRouter({
     history: createWebHistory(),
     routes,
+});
+
+// Design flow (P11): a converter wizard opened in Specify hands its design to the magnetic tool, as it does in
+// the classic app. In the flow, "Design Magnetic" (the tool opens on the builder) goes to the bench, and "Review
+// Specs" (the tool opens on the requirements) comes back to Specify's requirements.
+router.beforeEach((to, from) => {
+    // A design loaded from a file or a kept design comes through the engine loader to the tool's builder step.
+    if (!isBench() || to.name !== 'MagneticTool' || !['SpecifyStage', 'EngineLoader'].includes(from.name)) return true;
+    // A design reopened from Continue goes back to the stage it was left on.
+    const localDesigns = useLocalDesignsStore();
+    if (from.name === 'EngineLoader' && localDesigns.pendingStage != null) {
+        const stage = localDesigns.pendingStage;
+        localDesigns.pendingStage = null;
+        return stage;
+    }
+    const subsection = useStateStore().getCurrentToolState()?.subsection;
+    if (subsection === 'magneticBuilder') return { name: 'BuildBench' };
+    if (subsection === 'designRequirements' || subsection === 'operatingPoints') return { name: 'SpecifyStage', query: { view: 'requirements' } };
+    return true;
 });
 
 

@@ -1,6 +1,10 @@
 <script setup>
 import Header from '../components/Header.vue'
 import Footer from '../components/Footer.vue'
+import { defineAsyncComponent } from 'vue'
+// The flow's home loads only when the flow is on: the classic home does not pay for it (gate p14to16, H3).
+const FlowHome = defineAsyncComponent(() => import('../components/FlowHome.vue'))
+import { designFlow, DesignFlow } from '../assets/js/designFlow.js'
 
 </script>
 
@@ -128,7 +132,9 @@ export default {
 <template>
     <div class="d-flex flex-column min-vh-100">
         <Header />
-        <main role="main" class="main p-0 m-0">
+        <!-- The design flow's home (design-flow P15) while the flow is on; the classic home otherwise. -->
+        <FlowHome v-if="designFlow === DesignFlow.Bench" class="flow-home-page" />
+        <main v-else role="main" class="main p-0 m-0">
             <!-- Hero Section -->
             <div class="container-fluid wrap px-0">
                 <div class="container content">
@@ -481,6 +487,9 @@ export default {
 </template>
 
 <style scoped>
+.flow-home-page {
+    padding-top: var(--om-header-height, 60px);
+}
     /* Brand colors required by external brand guidelines */
     .brand-discord { background-color: var(--brand-discord, #5865F2); }
     .brand-linkedin { background-color: var(--brand-linkedin, #0A66C2); }

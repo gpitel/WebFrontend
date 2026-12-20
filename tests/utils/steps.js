@@ -20,6 +20,7 @@
  *   {Coil,Core,MAS,Circuit-Simulators}-exports-modal-button
  *   {dataTestLabel}-download-button   (inside CoreStl/CoilWinding/etc. exporters)
  */
+import { storylineMagneticBuilderTab } from './flowDriver.js';
 import path from 'node:path';
 import os from 'node:os';
 import { test, expect } from '@playwright/test';
@@ -94,7 +95,8 @@ export async function runMagneticAdviser(page, { timeoutMs = 180_000 } = {}) {
 /**
  * Click the select-button on advised-result row N and then commit by
  * clicking "Load Selected" (load-and-go-to-builder). The page navigates
- * back to the builder view with the chosen design loaded.
+ * back to the builder view with the chosen design loaded. On Explore the
+ * row's own button does both.
  */
 export async function selectAdvisedResult(page, index = 0) {
   return test.step(`selectAdvisedResult[${index}]`, async () => {
@@ -105,8 +107,11 @@ export async function selectAdvisedResult(page, index = 0) {
       `[data-cy$="-advise-${index}-select-button"]`
     ).first();
     await sel.waitFor({ state: 'visible', timeout: 10_000 });
+    // Explore lists the candidates in a table whose rows open directly (ABT #3582): one click, no "Load Selected".
+    const opensDirectly = await page.locator('[data-cy="MagneticBuilder-MagneticAdviser-candidates-table"]').isVisible();
     await sel.click();
     await settleAnimations(page, 250);
+    if (opensDirectly) return;
 
     const loadBtn = page.locator(
       '[data-cy="MagneticBuilder-MagneticAdviser-load-and-go-to-builder-button"]'
@@ -131,21 +136,12 @@ export async function runCoreAdviser(page, { timeoutMs = 120_000 } = {}) {
     // storyline step where BasicCoreSelector (with its Advise button)
     // is mounted. Storyline data-cy comes from toPascalCase(title) so
     // "Magnetic Builder" → "MagneticBuilder".
-    const storyBtn = page.locator('[data-cy="storyline-MagneticBuilder-button"]').first();
+    const storyBtn = storylineMagneticBuilderTab(page).first();
     if (await storyBtn.isVisible().catch(() => false)) {
       if (!(await storyBtn.isDisabled())) {
         await storyBtn.click();
         await settleAnimations(page, 400);
       }
-    }
-    // Backwards-compat: older builds exposed a tab button at this id; if
-    // it exists, click it as well. Harmless when absent.
-    const builderTab = page.locator(
-      '[data-cy="MagneticBuilder-magnetic-builder-button"]'
-    );
-    if (await builderTab.isVisible().catch(() => false)) {
-      await builderTab.click();
-      await settleAnimations(page, 300);
     }
     const btn = coreAdviseBtn(page);
     try {

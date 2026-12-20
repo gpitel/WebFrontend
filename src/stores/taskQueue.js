@@ -1,3 +1,6 @@
+import { recordAdviserRun } from 'WebSharedComponents/assets/js/telemetry.js'
+// Used at call time only (kirchhoffHandoff imports this store), so the import cycle is harmless.
+import { masIsBuildable } from '/src/composables/kirchhoffHandoff'
 import { defineStore } from 'pinia'
 import { waitForMkf, isWorkerMode, updateEngineSettings, queueEngineSettingsTask } from 'WebSharedComponents/assets/js/mkfRuntime'
 // Converter design + ngspice simulation moved from webMKF (magnetics-only now) to webKirchhoff.
@@ -339,7 +342,12 @@ export const useTaskQueueStore = defineStore('taskQueue', {
         advisedCoresCalculated(success = true, dataOrMessage = '') {
         },
 
+        // Every run is recorded with its number of results, or its failure (ABT #3504).
         async calculateAdvisedCores(inputs, weights, count, mode) {
+            return recordAdviserRun({ source: 'core_adviser', run: () => this.calculateAdvisedCoresInEngine(inputs, weights, count, mode), countOf: (result) => result.data.length });
+        },
+
+        async calculateAdvisedCoresInEngine(inputs, weights, count, mode) {
             const mkf = await waitForMkf();
             await mkf.ready;
 
@@ -385,7 +393,14 @@ export const useTaskQueueStore = defineStore('taskQueue', {
         advisedMagneticsCalculated(success = true, dataOrMessage = '') {
         },
 
+        // Every run is recorded with its number of results, or its failure (ABT #3504).
         async calculateAdvisedMagnetics(inputs, weights, count, mode) {
+            // Counted as the user sees them: designs that failed MKF's validity filters are not offered (ABT #260).
+            return recordAdviserRun({ source: 'magnetic_adviser', run: () => this.calculateAdvisedMagneticsInEngine(inputs, weights, count, mode),
+                                      countOf: (result) => result.data.filter((datum) => masIsBuildable(datum.mas)).length });
+        },
+
+        async calculateAdvisedMagneticsInEngine(inputs, weights, count, mode) {
             const mkf = await waitForMkf();
             await mkf.ready;
 
@@ -519,6 +534,48 @@ export const useTaskQueueStore = defineStore('taskQueue', {
             return waveform;
         },
 
+        currentSignConventionAssessed(success = true, dataOrMessage = '') {
+        },
+
+        // Every operating point whose currents have the wrong sign for `calculation` (CurrentSignCalculation), as
+        // [{operatingPointIndex, windingIndices}]: a refusal names only the first (ABT #3527).
+        async assessCurrentSignConvention(inputs, magnetic, calculation) {
+            const mkf = await waitForMkf();
+            await mkf.ready;
+
+            // MKF refuses an explicit null for an absent optional.
+            const payload = (value) => JSON.stringify(value, (key, each) => each === null ? undefined : each);
+            const result = await mkf.assess_current_sign_convention(payload(inputs), payload(magnetic), calculation);
+            if (result.startsWith("Exception")) {
+                setTimeout(() => { this.currentSignConventionAssessed(false, result); }, this.task_standard_response_delay);
+                throw new Error(result);
+            }
+            const violations = JSON.parse(result);
+            setTimeout(() => { this.currentSignConventionAssessed(true, violations); }, this.task_standard_response_delay);
+            return violations;
+        },
+
+        excitationCurrentInverted(success = true, dataOrMessage = '') {
+        },
+
+        // The excitation with every sample of its current negated; MKF recalculates the current's harmonics and
+        // processed data and labels it custom, so nothing redraws it in the shape it had (ABT #3527).
+        async invertExcitationCurrent(excitation) {
+            const mkf = await waitForMkf();
+            await mkf.ready;
+
+            // MKF refuses an explicit null for an absent optional.
+            const payload = JSON.stringify(excitation, (key, value) => value === null ? undefined : value);
+            const result = await mkf.invert_excitation_current(payload);
+            if (result.startsWith("Exception")) {
+                setTimeout(() => { this.excitationCurrentInverted(false, result); }, this.task_standard_response_delay);
+                throw new Error(result);
+            }
+            const inverted = JSON.parse(result);
+            setTimeout(() => { this.excitationCurrentInverted(true, inverted); }, this.task_standard_response_delay);
+            return inverted;
+        },
+
         waveformScaled(success = true, dataOrMessage = '') {
         },
 
@@ -617,8 +674,9 @@ export const useTaskQueueStore = defineStore('taskQueue', {
                 setTimeout(() => { this.rmsPowerCalculated(false, result); }, this.task_standard_response_delay);
                 throw new Error(result);
             }
-            setTimeout(() => { this.rmsPowerCalculated(true, result); }, this.task_standard_response_delay);
-            return result;
+            const rmsPower = JSON.parse(result);  // a JSON number (ABT #1706)
+            setTimeout(() => { this.rmsPowerCalculated(true, rmsPower); }, this.task_standard_response_delay);
+            return rmsPower;
         },
 
         instantaneousPowerCalculated(success = true, dataOrMessage = '') {
@@ -883,13 +941,20 @@ export const useTaskQueueStore = defineStore('taskQueue', {
         effectiveCurrentDensityCalculated(success = true, dataOrMessage = '') {
         },
 
-        async calculateEffectiveCurrentDensity(wire, current, temperature) {
+        // The excitation (its current and frequency), not the bare current: the engine samples the current at the
+        // excitation's frequency (ABT #2279). Answers a JSON number, or "Exception: <reason>", which throws.
+        async calculateEffectiveCurrentDensity(wire, excitation, temperature) {
             const mkf = await waitForMkf();
             await mkf.ready;
 
-            const result = await mkf.calculate_effective_current_density(JSON.stringify(wire), JSON.stringify(current), temperature);
-            setTimeout(() => { this.effectiveCurrentDensityCalculated(true, result); }, this.task_standard_response_delay);
-            return result;
+            const result = await mkf.calculate_effective_current_density(JSON.stringify(wire), JSON.stringify(excitation), temperature);
+            if (typeof result === 'string' && result.startsWith('Exception')) {
+                setTimeout(() => { this.effectiveCurrentDensityCalculated(false, result); }, this.task_standard_response_delay);
+                throw new Error(result);
+            }
+            const effectiveCurrentDensity = JSON.parse(result);
+            setTimeout(() => { this.effectiveCurrentDensityCalculated(true, effectiveCurrentDensity); }, this.task_standard_response_delay);
+            return effectiveCurrentDensity;
         },
 
         // ==========================================
@@ -1664,7 +1729,9 @@ export const useTaskQueueStore = defineStore('taskQueue', {
             const mkf = await waitForKirchhoff();
             await mkf.ready;
 
-            const result = await mkf.component_waveforms(JSON.stringify(tas), '{"origin":"REQUIREMENTS"}');
+            // The window: Kirchhoff's 'auto' reads the last switching period of a DC converter and, for a
+            // line-frequency one (PFC, Vienna), the period at the line-current peak, where the switching ripple is.
+            const result = await mkf.component_waveforms(JSON.stringify(tas), '{"origin":"REQUIREMENTS"}', '{"at":"auto"}');
             if (typeof result === 'string' && result.startsWith('Exception')) {
                 setTimeout(() => { this.componentWaveformsCalculated(false, result); }, this.task_standard_response_delay);
                 throw new Error(result);

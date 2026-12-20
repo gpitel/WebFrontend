@@ -30,7 +30,9 @@ import { tooltipsConverterWizards } from 'WebSharedComponents/assets/js/texts'
 const WINDING_QUANTITIES = [
     ['currentRms', 'RMS current', 'current_rms', 'A', 'khDiagWindingCurrentRms'],
     ['currentPeak', 'Peak current', 'current_peak', 'A', 'khDiagWindingCurrentPeak'],
-    ['currentAverage', 'Average current', 'current_offset', 'A', 'khDiagWindingCurrentAverage'],
+    // The mean (current_average). Not current_offset: that is the waveform's offset parameter, a pulse's ramp
+    // midpoint, and was shown here above the RMS current (ABT #3501).
+    ['currentAverage', 'Average current', 'current_average', 'A', 'khDiagWindingCurrentAverage'],
     ['currentRipple', 'Current ripple (pk-pk)', 'current_peakToPeak', 'A', 'khDiagWindingCurrentRipple'],
     ['voltagePeak', 'Peak voltage', 'voltage_peak', 'V', 'khDiagWindingVoltagePeak'],
     ['voltageRms', 'RMS voltage', 'voltage_rms', 'V', 'khDiagWindingVoltageRms'],
@@ -160,7 +162,11 @@ export default {
         windingNamesFor(d) {
             const op = this.mainOpOf(d);
             if (!op || !Array.isArray(op.windings)) return [];
-            return op.windings.map((_, i) => (i === 0 ? 'Primary' : `Winding ${i + 1}`));
+            // kirchhoffRuntime puts the design's winding names next to the engine's envelope (ABT #3580).
+            if (!Array.isArray(d.windingNames) || d.windingNames.length !== op.windings.length) {
+                throw new Error(`KhDiagnosticsPanel: ${op.windings.length} windings but the names ${JSON.stringify(d.windingNames)}`);
+            }
+            return d.windingNames;
         },
         windingRowsFor(d) {
             const op = this.mainOpOf(d);

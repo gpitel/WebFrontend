@@ -400,7 +400,7 @@ export default {
             @update="updateErrorMessage"
           />
           <Dimension v-if="localData.mosfetInputType == 'Its maximum duty cycle'"
-          :name="'maximumDutyCycle'" :tooltip="tooltipsConverterWizards['maximumDutyCycle']" :replaceTitle="'Max Duty Cycle'" :unit="null"
+          :name="'maximumDutyCycle'" :tooltip="tooltipsConverterWizards['maximumDutyCycle']" :replaceTitle="'Maximum duty cycle'" :unit="null"
           :dataTestLabel="dataTestLabel + '-MaximumDutyCycle'"
           :min="0.01" :max="0.99"
           v-model="localData"
@@ -412,7 +412,7 @@ export default {
           @update="updateErrorMessage"
         />
         <Dimension v-else-if="localData.mosfetInputType == 'Its maximum drain-source voltage'"
-          :name="'maximumDrainSourceVoltage'" :tooltip="tooltipsConverterWizards['maximumDrainSourceVoltage']" :replaceTitle="'Max Vds'" unit="V"
+          :name="'maximumDrainSourceVoltage'" :tooltip="tooltipsConverterWizards['maximumDrainSourceVoltage']" :replaceTitle="'Maximum drain-source voltage'" unit="V"
             :dataTestLabel="dataTestLabel + '-MaximumSwitchCurrent'"
             :min="minimumMaximumScalePerParameter['current']['min']"
             :max="minimumMaximumScalePerParameter['current']['max']"
@@ -428,7 +428,7 @@ export default {
     </template>
 
     <template #conditions>
-      <Dimension :name="'switchingFrequency'" :tooltip="tooltipsConverterWizards['switchingFrequency']" :replaceTitle="'Sw. Freq'" unit="Hz"
+      <Dimension :name="'switchingFrequency'" :tooltip="tooltipsConverterWizards['switchingFrequency']" :replaceTitle="'Switching frequency'" unit="Hz"
         :dataTestLabel="dataTestLabel + '-SwitchingFrequency'"
         :min="minimumMaximumScalePerParameter['frequency']['min']"
         :max="minimumMaximumScalePerParameter['frequency']['max']"
@@ -440,7 +440,7 @@ export default {
         :textColor="$styleStore.wizard.inputTextColor"
         @update="updateErrorMessage"
       />
-      <Dimension :name="'ambientTemperature'" :tooltip="tooltipsConverterWizards['ambientTemperature']" :replaceTitle="'Temp'" unit=" C"
+      <Dimension :name="'ambientTemperature'" :tooltip="tooltipsConverterWizards['ambientTemperature']" :replaceTitle="'Ambient temperature'" unit=" C"
         :dataTestLabel="dataTestLabel + '-AmbientTemperature'"
         :min="minimumMaximumScalePerParameter['temperature']['min']"
         :max="minimumMaximumScalePerParameter['temperature']['max']"
@@ -453,7 +453,7 @@ export default {
         :textColor="$styleStore.wizard.inputTextColor"
         @update="updateErrorMessage"
       />
-      <Dimension :name="'diodeVoltageDrop'" :tooltip="tooltipsConverterWizards['diodeVoltageDrop']" :replaceTitle="'Diode Vd'" unit="V"
+      <Dimension :name="'diodeVoltageDrop'" :tooltip="tooltipsConverterWizards['diodeVoltageDrop']" :replaceTitle="'Diode forward voltage'" unit="V"
         :dataTestLabel="dataTestLabel + '-DiodeVoltageDrop'"
         :min="0" :max="10"
         v-model="localData"
@@ -509,11 +509,11 @@ export default {
 
     <template #outputs>
       <div class="mb-3">
-        <ElementFromList :name="'numberOutputs'" :tooltip="tooltipsConverterWizards['numberOutputs']" :replaceTitle="'Number of Outputs'"
+        <ElementFromList :name="'numberOutputs'" :tooltip="tooltipsConverterWizards['numberOutputs']" :replaceTitle="'Number of outputs'"
           :dataTestLabel="dataTestLabel + '-NumberOutputs'"
           :options="Array.from({length: 10}, (_, i) => i + 1)"
           :titleSameRow="true" v-model="localData"
-          :labelWidthProportionClass="'col-5'" :valueWidthProportionClass="'col-7'"
+          :labelWidthProportionClass="'col-7'" :valueWidthProportionClass="'col-5'"
           :valueFontSize="$styleStore.wizard.inputFontSize"
           :labelFontSize="$styleStore.wizard.inputLabelFontSize"
           :labelBgColor="'transparent'" :valueBgColor="$styleStore.wizard.inputValueBgColor"
@@ -525,7 +525,7 @@ export default {
         <template v-if="localData.designLevel == 'I know the design I want'">
           <PairOfDimensions
             :names="['voltage', 'current']"
-            :replaceTitle="['Volt.', 'Curr.']"
+            :replaceTitle="['Voltage', 'Current']"
             :units="['V', 'A']"
             :mins="[minimumMaximumScalePerParameter['voltage']['min'], minimumMaximumScalePerParameter['current']['min']]"
             :maxs="[minimumMaximumScalePerParameter['voltage']['max'], minimumMaximumScalePerParameter['current']['max']]"
@@ -554,7 +554,7 @@ export default {
         </template>
         <PairOfDimensions v-else
           :names="['voltage', 'current']"
-          :replaceTitle="['Volt.', 'Curr.']"
+          :replaceTitle="['Voltage', 'Current']"
           :units="['V', 'A']"
           :mins="[minimumMaximumScalePerParameter['voltage']['min'], minimumMaximumScalePerParameter['current']['min']]"
           :maxs="[minimumMaximumScalePerParameter['voltage']['max'], minimumMaximumScalePerParameter['current']['max']]"

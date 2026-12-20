@@ -135,6 +135,13 @@ export default {
                 if (allow && !this.localData.showEngineLog) {
                     await this.setShowEngineLog(true);
                 }
+                // The switch changes what the engine computes, not the design, so nothing the
+                // builder watches moves: with auto-simulation on, the results and the log kept the
+                // previous run (refused or extrapolated) until the next design change (ABT #1708).
+                // With it off, the Resimulate button is there for the user to press.
+                if (this.magneticBuilderSettingsStore.enableAutoSimulation) {
+                    this.$stateStore.resimulate();
+                }
             });
         },
         async setShowEngineLog(show) {
@@ -674,6 +681,25 @@ export default {
                                     :data-cy="dataTestLabel + '-Settings-Modal-core-losses-dc-bias-switch'"
                                     :checked="modelSettingsStore.coreLossesDcBiasEnabled"
                                     @change="onModelChanged('coreLossesDcBiasEnabled', $event.target.checked)"
+                                >
+                            </div>
+                        </div>
+
+                        <!-- Core losses from the core's flux density map (ABT #2534): shown only when the engine reports the setting -->
+                        <div class="setting-item py-2 border-bottom border-secondary d-flex justify-content-between align-items-center"
+                             v-if="modelSettingsStore.coreLossesFluxDensityDistribution !== null">
+                            <div>
+                                <span class="text-white">Core Losses From Distributed Flux Density</span>
+                                <small class="text-color-secondary d-block">Price every piece of the core at its own flux density (corners, flanges, the field across a toroid) instead of one effective value. Slower: about 10x per simulation</small>
+                            </div>
+                            <div class="form-check form-switch">
+                                <input
+                                    class="form-check-input custom-switch"
+                                    type="checkbox"
+                                    role="switch"
+                                    :data-cy="dataTestLabel + '-Settings-Modal-core-losses-distributed-flux-density-switch'"
+                                    :checked="modelSettingsStore.coreLossesFluxDensityDistribution === 'DISTRIBUTED'"
+                                    @change="onModelChanged('coreLossesFluxDensityDistribution', $event.target.checked ? 'DISTRIBUTED' : 'EFFECTIVE_PARAMETERS')"
                                 >
                             </div>
                         </div>

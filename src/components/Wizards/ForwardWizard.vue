@@ -14,7 +14,7 @@ import { defaultForwardWizardInputs, defaultDesignRequirements, minimumMaximumSc
 import ConverterWizardBase from './ConverterWizardBase.vue'
 import KhDiagnosticsPanel from './KhDiagnosticsPanel.vue'
 import CompactVoltageInput from './CompactVoltageInput.vue'
-import { khDesiredDutyCycle, dutyCycleWithoutInputVoltageMessage } from 'WebSharedComponents/assets/js/kirchhoffRuntime'
+import { khDesiredDutyCycle, dutyCycleWithoutInputVoltageMessage, khEngineErrorFor } from 'WebSharedComponents/assets/js/kirchhoffRuntime'
 import { tooltipsConverterWizards, dropdownLabelsConverterWizards } from 'WebSharedComponents/assets/js/texts'
 </script>
 
@@ -56,6 +56,7 @@ export default {
             errorMessage,
             simulatingWaveforms: false,
             waveformError: "",
+            outputsRenderKey: 0,
             waveformSource: "", // 'simulation' or 'analytical'
             simulatedOperatingPoints: [],
             designRequirements: null,
@@ -70,6 +71,19 @@ export default {
         }
     },
     computed: {
+        // The engine refused the typed Np/Ns because the demagnetizing winding cannot reset the core at the duty it
+        // needs (Kirchhoff KirchhoffErrorCode FORWARD_DUTY_ABOVE_RESET_LIMIT): offer the largest Np/Ns that resets
+        // at that input. Decided on the engine's code, never on its message.
+        resetLimitOffer() {
+            const error = khEngineErrorFor(this.waveformError);
+            if (error?.code !== 'FORWARD_DUTY_ABOVE_RESET_LIMIT') return null;
+            const { required, limit, maximumTurnsRatio } = error.data;
+            if (![required, limit, maximumTurnsRatio].every(Number.isFinite)) {
+                throw new Error('FORWARD_DUTY_ABOVE_RESET_LIMIT arrived without its required duty, limit and maximum turns ratio');
+            }
+            // Rounded down, so the offered ratio stays inside the limit.
+            return { required, limit, turnsRatio: Math.floor(maximumTurnsRatio * 1000) / 1000 };
+        },
         // Negative output rails (ABT #904). All three forward variants are supported engine-side now:
         // active clamp joined once it was clear its synchronous rectifier is no obstacle — the emitted
         // ideal switches are controlled by (gate, 0), independent of their power terminals, so the
@@ -132,17 +146,11 @@ export default {
         // whose input voltage is empty throws the message the wizard shows (ABT #2160).
         const desiredDutyCycle = khDesiredDutyCycle(this.localData.inputVoltage, this.localData.dutyCycle);
         if (desiredDutyCycle) aux['desiredDutyCycle'] = desiredDutyCycle;
-        const secondaryTurnsRatios = this.localData.outputsParameters.map(e => e.turnsRatio);
-        // Single-Switch Forward requires an extra leading turns ratio for the
-        // demagnetization winding (1:1 with primary is the standard choice).
-        // Two-Switch Forward and Active Clamp Forward use one ratio per output.
-        if (this.converterName === 'Single-Switch Forward') {
-          aux['desiredTurnsRatios'] = [1.0, ...secondaryTurnsRatios];
-        } else {
-          aux['desiredTurnsRatios'] = secondaryTurnsRatios;
-        }
-      } else {
-        aux['maximumDutyCycle'] = this.localData.maximumDutyCycle;
+        // One typed Np/Ns per output. The Single-Switch Forward's 1:1 demagnetization winding is not
+        // a typed ratio: the runtime puts it ahead of the outputs' (kirchhoffRuntime.js,
+        // KH_TURNS_RATIO_AT_INDEX_1). Sending it here as well made it the secondary's ratio, so a
+        // typed ratio was dropped and the secondary came out 1:1 with the primary.
+        aux['desiredTurnsRatios'] = this.localData.outputsParameters.map(e => e.turnsRatio);
       }
       const auxOp = { outputVoltages: [], outputCurrents: [] };
       this.localData.outputsParameters.forEach(e => { auxOp.outputVoltages.push(e.voltage); auxOp.outputCurrents.push(e.current); });
@@ -220,6 +228,14 @@ export default {
     },
     getInsulationType() { return this.localData.insulationType; },
 
+            applyResetLimitTurnsRatio() {
+                this.localData.outputsParameters[0].turnsRatio = this.resetLimitOffer.turnsRatio;
+                // The output rows keep their own copy of the value they show: re-render them so the field shows
+                // the applied ratio, not the refused one.
+                this.outputsRenderKey += 1;
+                this.waveformError = '';
+                this.updateErrorMessage();
+            },
             updateErrorMessage() {
             this.errorMessage = "";
             // A duty typed for an input voltage the user did not enter belongs to no operating point.
@@ -464,11 +480,20 @@ export default {
           :textColor="$styleStore.wizard.inputTextColor"
           @update="updateErrorMessage"
         />
+        <div v-if="resetLimitOffer" class="mt-2" :data-cy="dataTestLabel + '-ResetLimitOffer'"
+          :style="{ fontSize: $styleStore.wizard.inputLabelFontSize, color: $styleStore.wizard.inputTextColor }">
+          This Np/Ns needs a duty of {{ resetLimitOffer.required.toFixed(3) }}, above the {{ resetLimitOffer.limit.toFixed(3) }}
+          the demagnetizing winding can reset.
+          <button type="button" class="btn btn-sm ml-1" :style="$styleStore.wizard.addButton"
+            :data-cy="dataTestLabel + '-ResetLimitOffer-apply'" @click="applyResetLimitTurnsRatio">
+            Use Np/Ns {{ resetLimitOffer.turnsRatio }}
+          </button>
+        </div>
       </div>
     </template>
 
     <template #conditions>
-      <Dimension :name="'switchingFrequency'" :tooltip="tooltipsConverterWizards['switchingFrequency']" :replaceTitle="'Sw. Freq'" unit="Hz"
+      <Dimension :name="'switchingFrequency'" :tooltip="tooltipsConverterWizards['switchingFrequency']" :replaceTitle="'Switching frequency'" unit="Hz"
         :dataTestLabel="dataTestLabel + '-SwitchingFrequency'"
         :min="minimumMaximumScalePerParameter['frequency']['min']"
         :max="minimumMaximumScalePerParameter['frequency']['max']"
@@ -480,7 +505,7 @@ export default {
         :textColor="$styleStore.wizard.inputTextColor"
         @update="updateErrorMessage"
       />
-      <Dimension :name="'ambientTemperature'" :tooltip="tooltipsConverterWizards['ambientTemperature']" :replaceTitle="'Temp'" unit=" C"
+      <Dimension :name="'ambientTemperature'" :tooltip="tooltipsConverterWizards['ambientTemperature']" :replaceTitle="'Ambient temperature'" unit=" C"
         :dataTestLabel="dataTestLabel + '-AmbientTemperature'"
         :min="minimumMaximumScalePerParameter['temperature']['min']"
         :max="minimumMaximumScalePerParameter['temperature']['max']"
@@ -493,7 +518,7 @@ export default {
         :textColor="$styleStore.wizard.inputTextColor"
         @update="updateErrorMessage"
       />
-      <Dimension :name="'diodeVoltageDrop'" :tooltip="tooltipsConverterWizards['diodeVoltageDrop']" :replaceTitle="'Diode Vd'" unit="V"
+      <Dimension :name="'diodeVoltageDrop'" :tooltip="tooltipsConverterWizards['diodeVoltageDrop']" :replaceTitle="'Diode forward voltage'" unit="V"
         :dataTestLabel="dataTestLabel + '-DiodeVoltageDrop'" :min="0" :max="10"
         v-model="localData"
         :labelWidthProportionClass="'col-5'" :valueWidthProportionClass="'col-7'"
@@ -547,11 +572,11 @@ export default {
 
     <template #outputs>
       <div class="mb-3">
-        <ElementFromList :name="'numberOutputs'" :tooltip="tooltipsConverterWizards['numberOutputs']" :replaceTitle="'Number of Outputs'"
+        <ElementFromList :name="'numberOutputs'" :tooltip="tooltipsConverterWizards['numberOutputs']" :replaceTitle="'Number of outputs'"
           :dataTestLabel="dataTestLabel + '-NumberOutputs'"
           :options="Array.from({length: 10}, (_, i) => i + 1)"
           :titleSameRow="true" v-model="localData"
-          :labelWidthProportionClass="'col-5'" :valueWidthProportionClass="'col-7'"
+          :labelWidthProportionClass="'col-7'" :valueWidthProportionClass="'col-5'"
           :valueFontSize="$styleStore.wizard.inputFontSize"
           :labelFontSize="$styleStore.wizard.inputLabelFontSize"
           :labelBgColor="'transparent'" :valueBgColor="$styleStore.wizard.inputValueBgColor"
@@ -559,11 +584,11 @@ export default {
           @update="updateNumberOutputs"
         />
       </div>
-      <div v-for="(datum, index) in localData.outputsParameters" :key="'output-' + index" class="mb-2">
+      <div v-for="(datum, index) in localData.outputsParameters" :key="'output-' + outputsRenderKey + '-' + index" class="mb-2">
         <template v-if="localData.designLevel == 'I know the design I want'">
           <PairOfDimensions
             :names="['voltage', 'current']"
-            :replaceTitle="['Volt.', 'Curr.']"
+            :replaceTitle="['Voltage', 'Current']"
             :units="['V', 'A']"
             :mins="[minimumMaximumScalePerParameter['voltage']['min'], minimumMaximumScalePerParameter['current']['min']]"
             :maxs="[minimumMaximumScalePerParameter['voltage']['max'], minimumMaximumScalePerParameter['current']['max']]"
@@ -591,7 +616,7 @@ export default {
         </template>
         <PairOfDimensions v-else
           :names="['voltage', 'current']"
-          :replaceTitle="['V', 'I']"
+          :replaceTitle="['Voltage', 'Current']"
           :units="['V', 'A']"
           :mins="[minimumMaximumScalePerParameter['voltage']['min'], minimumMaximumScalePerParameter['current']['min']]"
           :maxs="[minimumMaximumScalePerParameter['voltage']['max'], minimumMaximumScalePerParameter['current']['max']]"

@@ -10,6 +10,7 @@
  *  - PINS-2: a pin that lies outside the coil's winding window (drawn on another design or core) is dropped
  *    at the next wind and the Engine log says so.
  */
+import { loadMasFile } from './utils/flowDriver.js';
 import { test, expect } from './_coverage.js';
 import { BASE_URL, engineLogMessages } from './utils/index.js';
 import { numberInput } from './utils/builder-helpers.js';
@@ -74,10 +75,10 @@ async function designForwardTransformer(page, shapeFamily, shape) {
     await pick(page, '-MaterialManufacturers', 'TDK');
     await pick(page, '-MaterialNames', 'PC44');
   }
-  const windings = [[10, 'Round', '0.5 mm'], [10, 'Round', '0.25 mm'], [1, 'Foil', null]];
+  const windings = [['Primary', 10, 'Round', '0.5 mm'], ['Demagnetization winding', 10, 'Round', '0.25 mm'], ['Secondary', 1, 'Foil', null]];
   for (let index = 0; index < windings.length; index++) {
-    const [turns, type, diameter] = windings[index];
-    await page.getByRole('button', { name: `Winding ${index + 1}`, exact: true }).first().click();
+    const [name, turns, type, diameter] = windings[index];
+    await page.getByRole('button', { name, exact: true }).first().click();
     await setNumber(page, '-NumberTurns', turns);
     const wire = await page.evaluate((k) => document.querySelector('#app').__vue_app__.config.globalProperties.$pinia._s.get('mas').mas.magnetic.coil.functionalDescription[k].wire, index);
     if (type === 'Round') {
@@ -127,7 +128,7 @@ test('PINS-1: section rectangles drawn on an earlier design are not imposed on a
   }
   await page.locator('[data-cy$="-WindingStudio-section-Primary section 0"]').first().waitFor({ state: 'attached', timeout: 60000 });
   await nudgeInStudio(page, 'Primary section 0');
-  await nudgeInStudio(page, 'Secondary 0 section 0');
+  await nudgeInStudio(page, 'Secondary section 0');
   expect((await coilState(page)).pins.length, 'the nudges pinned the sections of the first design').toBeGreaterThan(0);
 
   // New Magnetic -> Single-Switch Forward, in the app (no reload: a reload empties the store and hides the bug).
@@ -165,7 +166,7 @@ test('PINS-2: a section rectangle outside the winding window is dropped at the n
   await page.goto(`${BASE_URL}/`, { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => document.querySelector('#app')?.__vue_app__ != null);
   const beforeLoad = await activityMark(page);
-  await page.locator('[data-cy="Header-Load-MAS-file-button"]').setInputFiles(FIXTURE);
+  await loadMasFile(page, FIXTURE);
   await page.waitForURL('**/magnetic_tool**', { timeout: 120000 });
   await expect(page.locator('[data-cy$="-NumberTurns-container"]').first()).toBeVisible({ timeout: 60000 });
   await waitForIdle(page, { since: beforeLoad, quietMs: 3000, timeout: 180000, label: 'the loaded design' });

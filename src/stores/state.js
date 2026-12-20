@@ -203,19 +203,34 @@ export const useStateStore = defineStore("state", () => {
         var newOperatingPoint = deepCopy(masStore.mas.inputs.operatingPoints[currentOperatingPointIndex]);
         newOperatingPoint.name = 'Op. Point No. ' + (masStore.mas.inputs.operatingPoints.length + 1);
 
-        if (mode == this.OperatingPointsMode.HarmonicsList) {
-            newOperatingPoint.excitationsPerWinding = [];
-            for (var windingIndex = 0; windingIndex < masStore.mas.inputs.designRequirements.turnsRatios.length + 1; windingIndex++) {
-                newOperatingPoint.excitationsPerWinding.push(deepCopy(Defaults.defaultOperatingPointExcitationWithHarmonics));
-            }
-        }
-        else {
-            // newOperatingPoint.excitationsPerWinding = [newOperatingPoint.excitationsPerWinding[0]];
-        }
-
+        // The new point is a full copy of the current one (harmonics, waveform and processed data), whatever
+        // the current point's mode: the new point chooses its own mode next, and each view fills in what it
+        // lacks (the Harmonics view seeds missing harmonics). Seeding it from the CURRENT point's mode gave a
+        // point added after a Harmonics-view point no waveform, so Define manually could not show or edit its
+        // amplitudes (user report 2026-12-04).
         this.operatingPointsCircuitSimulator.confirmedColumns.push([]);
         this.operatingPointsCircuitSimulator.columnNames.push([]);
         masStore.mas.inputs.operatingPoints.push(newOperatingPoint);
+    }
+
+    // Duplicate a point exactly, harmonics, mode and imported-file columns included, and place
+    // the copy right after it, so a generated or typed-in point can be edited on a copy
+    // (Marina, 2026-12-01). addNewOperatingPoint is not that: in harmonics-list mode it starts
+    // the new point from the default harmonics.
+    function duplicateOperatingPoint(index) {
+        const masStore = useMasStore();
+        const operatingPoints = masStore.mas.inputs.operatingPoints;
+        if (index < 0 || index >= operatingPoints.length) {
+            throw new Error("There is no operating point " + (index + 1) + " to duplicate; the design has " + operatingPoints.length + ".");
+        }
+        const copy = deepCopy(operatingPoints[index]);
+        copy.name = (operatingPoints[index].name ?? ('Op. Point No. ' + (index + 1))) + ' (copy)';
+        operatingPoints.splice(index + 1, 0, copy);
+        this.operatingPoints.modePerPoint.splice(index + 1, 0, this.operatingPoints.modePerPoint[index]);
+        for (const perPoint of [this.operatingPointsCircuitSimulator.confirmedColumns, this.operatingPointsCircuitSimulator.columnNames]) {
+            if (perPoint.length > index) perPoint.splice(index + 1, 0, deepCopy(perPoint[index]));
+        }
+        return index + 1;
     }
 
     function removeOperatingPoint(index) {
@@ -525,6 +540,7 @@ export const useStateStore = defineStore("state", () => {
         operatingPoints,
         initializeOperatingPoints,
         addNewOperatingPoint,
+        duplicateOperatingPoint,
         removeOperatingPoint,
 
         graphParameters,

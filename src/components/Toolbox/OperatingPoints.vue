@@ -406,6 +406,13 @@ export default {
             this.$stateStore.operatingPoints.modePerPoint[this.currentOperatingPointIndex] = this.defaultMode;
             this.emitCanContinue();
         },
+        // The copy lands right after its point, with the same cooling choices, and opens for editing.
+        duplicatePoint(index) {
+            const copyIndex = this.$stateStore.duplicateOperatingPoint(index);
+            if (this.coolingUi[index] != null) this.coolingUi.splice(copyIndex, 0, deepCopy(this.coolingUi[index]));
+            this.selectOperatingPoint(copyIndex);
+            this.emitCanContinue();
+        },
         // Web bug reports #189/#190: any point can be removed, whatever its mode, as long as
         // one is left. The store drops the point's mode with it; the cooling view model is
         // dropped here, so every later card keeps its own.
@@ -437,6 +444,16 @@ export default {
                 this.masStore.updatedInputExcitationWaveformUpdatedFromProcessed('current');
             }, 100);
             this.emitCanContinue();
+        },
+        /** Opens a point without a mode on its mode chooser, with the first mode focused. */
+        chooseModeFor(operatingPointIndex) {
+            this.selectOperatingPoint(operatingPointIndex);
+            this.$nextTick(() => {
+                const chooser = document.querySelector('[data-op-col="mode"]');
+                if (chooser == null) throw new Error(`Operating point ${operatingPointIndex} has no mode, but its mode chooser is not shown`);
+                chooser.scrollIntoView({ block: 'nearest' });
+                chooser.querySelector('.op-mode-btn')?.focus();
+            });
         },
         selectOperatingPoint(operatingPointIndex) {
             // Switching operating point keeps the selected winding, so go through
@@ -523,7 +540,13 @@ export default {
                     <!-- A point without a mode still gets its Remove / Select buttons (web bug
                          reports #189/#190: a mode-less point could be neither selected nor removed). -->
                     <div v-if="$stateStore.operatingPoints.modePerPoint[operatingPointIndex] == null" class="op-card-body">
-                        <span class="op-card-pending"> Choose a mode for this operating point first <i class="pi pi-arrow-right op-card-pending-arrow"></i> </span>
+                        <!-- A button: users clicked this line expecting it to act (Hotjar 2026-12-09). -->
+                        <button
+                            type="button"
+                            class="op-card-pending"
+                            :data-cy="dataTestLabel + '-choose-mode-' + operatingPointIndex + '-button'"
+                            @click="chooseModeFor(operatingPointIndex)"
+                        > Choose a mode for this operating point first <i class="pi pi-arrow-right op-card-pending-arrow"></i> </button>
                         <div class="op-card-actions">
                             <button
                                 v-if="masStore.mas.inputs.operatingPoints.length > 1"
@@ -730,6 +753,15 @@ export default {
                                 <span>Remove</span>
                             </button>
                             <button
+                                :data-cy="dataTestLabel + '-duplicate-operating-point-' + operatingPointIndex + '-button'"
+                                class="op-btn op-btn-quiet"
+                                v-tooltip="'Copy this operating point, harmonics included, and edit the copy'"
+                                @click="duplicatePoint(operatingPointIndex)"
+                            >
+                                <i class="pi pi-copy"></i>
+                                <span>Duplicate</span>
+                            </button>
+                            <button
                                 v-if="masStore.hasMirroredWindings || currentOperatingPointIndex != operatingPointIndex"
                                 :data-cy="dataTestLabel + '-select-operating-point-' + operatingPointIndex + '-button'"
                                 class="op-btn op-btn-primary"
@@ -875,12 +907,22 @@ export default {
 }
 
 .op-card-pending {
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
     display: flex;
     align-items: center;
     gap: 0.5rem;
     font-size: 0.86rem;
     line-height: 1.35;
     color: var(--op-muted);
+}
+
+.op-card-pending:hover {
+    color: var(--op-accent-text);
 }
 
 .op-card-pending-arrow {
@@ -1074,6 +1116,7 @@ export default {
 
 .op-card-actions {
     display: flex;
+    flex-wrap: wrap;
     gap: 0.4rem;
     justify-content: flex-end;
 }

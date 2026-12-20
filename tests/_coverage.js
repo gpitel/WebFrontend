@@ -3,7 +3,9 @@
  *  1. Auto-collects V8 JS coverage when COVERAGE=1.
  *  2. Installs shared `page.route()` fixtures that unblock tests requiring
  *     environmental resources which may not be present (catalog NDJSON data
- *     at `/cmcs.ndjson` etc., Python backend at VITE_API_ENDPOINT).
+ *     at `/core_materials.ndjson` etc., the private common-mode choke
+ *     catalogue at the backend's `/catalog/cmcs`, Python backend at
+ *     VITE_API_ENDPOINT).
  *
  * Wired into monocart-reporter via playwright.config.js; reports land in
  * ./test-results/coverage/index.html after a coverage run.
@@ -19,8 +21,13 @@ const COVERAGE_ON = process.env.COVERAGE === '1';
 
 // ── Environmental fixture paths ───────────────────────────────────────────
 
+// The common-mode choke catalogue is private (ABT #3492): it is in no git
+// repository and the site serves it only to signed-in users, from the backend
+// route GET /catalog/cmcs. Tests serve a local private copy at that route, as
+// a signed-in user would get it.
+const CMC_CATALOG_SOURCE = '/home/alf/OpenMagnetics/private_data/cmcs.ndjson';
+
 const NDJSON_SOURCES = {
-  '/cmcs.ndjson': '/home/alf/OpenMagnetics/MKF/tests/testData/cmcs.ndjson',
   '/core_materials.ndjson': '/home/alf/OpenMagnetics/MAS/data/core_materials.ndjson',
   '/core_shapes.ndjson': '/home/alf/OpenMagnetics/MAS/data/core_shapes.ndjson',
   '/wires.ndjson': '/home/alf/OpenMagnetics/MAS/data/wires.ndjson',
@@ -33,7 +40,7 @@ const FAKE_PDF_BASE64 =
   'JVBERi0xLjEKMSAwIG9iajw8L1R5cGUvQ2F0YWxvZy9QYWdlcyAyIDAgUj4+ZW5kb2JqCjIgMCBvYmo8PC9UeXBlL1BhZ2VzL0tpZHNbMyAwIFJdL0NvdW50IDE+PmVuZG9iagozIDAgb2JqPDwvVHlwZS9QYWdlL1BhcmVudCAyIDAgUi9NZWRpYUJveFswIDAgNTk1IDg0Ml0+PmVuZG9iagp4cmVmCjAgNAowMDAwMDAwMDAwIDY1NTM1IGYgCjAwMDAwMDAwMTAgMDAwMDAgbiAKMDAwMDAwMDA1MyAwMDAwMCBuIAowMDAwMDAwMDk3IDAwMDAwIG4gCnRyYWlsZXI8PC9TaXplIDQvUm9vdCAxIDAgUj4+CnN0YXJ0eHJlZgoxNDgKJSVFT0YK';
 
 /** Installs route handlers that make the app resilient to missing data/backend. */
-async function installRouteFixtures(page) {
+export async function installRouteFixtures(page) {
   // Serve missing NDJSON catalogs from disk.
   await page.route('**/*.ndjson', async (route) => {
     const url = new URL(route.request().url());
@@ -48,6 +55,31 @@ async function installRouteFixtures(page) {
     } else {
       route.continue();
     }
+  });
+
+  // GET <VITE_API_ENDPOINT>/catalog/cmcs — the private catalogue. The request
+  // is cross-origin and credentialed, so the answer must name the origin and
+  // allow credentials. A missing private copy is answered as the server's
+  // error (500 + detail), so the page shows it and the test fails on it: never
+  // an empty table.
+  await page.route('**/catalog/cmcs', async (route) => {
+    const origin = route.request().headers()['origin'];
+    const cors = origin ? { 'Access-Control-Allow-Origin': origin, 'Access-Control-Allow-Credentials': 'true' } : {};
+    if (!fs.existsSync(CMC_CATALOG_SOURCE)) {
+      route.fulfill({
+        status: 500,
+        headers: cors,
+        contentType: 'application/json',
+        body: JSON.stringify({ detail: `Test fixture: private CMC catalogue copy missing at ${CMC_CATALOG_SOURCE} (it is in no repository; copy it there)` }),
+      });
+      return;
+    }
+    route.fulfill({
+      status: 200,
+      headers: cors,
+      contentType: 'application/x-ndjson',
+      body: fs.readFileSync(CMC_CATALOG_SOURCE),
+    });
   });
 
   // Mock the Python backend endpoints used by the exporter flows.
@@ -155,7 +187,10 @@ export async function installVueComponentFinder(context) {
         }
         return null;
       };
-      const root = document.querySelector('#app')?.__vue_app__?._instance;
+      // A production build does not set app._instance (Vue keeps it for devtools only); the mount element's
+      // _vnode is set in every build.
+      const container = document.querySelector('#app');
+      const root = container?.__vue_app__?._instance ?? container?._vnode?.component;
       if (!root) return null;
       if (test(root)) return root.proxy;
       return walk(root.subTree)?.proxy ?? null;

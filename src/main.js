@@ -1,4 +1,5 @@
 import { createApp } from 'vue'
+import { ADAPTIVE_NUMBER_STEPS } from 'WebSharedComponents/assets/js/numberSteps.js'
 import App from './App.vue'
 import router from "./router";
 import { createPinia } from 'pinia'
@@ -28,6 +29,9 @@ import { useConsoleStore } from '/src/stores/console'
 import { useEngineDiagnosticsStore, drainEngineLogAfterCoreLossCalculations, logSimulationFindings } from '/src/stores/engineDiagnostics'
 import { setNoticeSink } from 'WebSharedComponents/assets/js/notices.js'
 import { installKirchhoffHandoff } from '/src/composables/kirchhoffHandoff'
+import { installMasHandoff } from '/src/composables/masHandoff'
+import { startFlowHistory } from '/src/assets/js/flowHistoryTracker.js'
+import { startLocalAutosave } from '/src/assets/js/localAutosave.js'
 
 // PrimeVue: Aura dark preset, tinted with the OM teal as primary
 import PrimeVue from 'primevue/config'
@@ -383,10 +387,18 @@ function interceptConsole() {
 // Delay interception slightly to ensure Pinia is ready
 setTimeout(interceptConsole, 100);
 
+// The design flow's one history (design-flow P6): screens and design edits, recorded while the flow is on.
+app.provide('flowHistory', startFlowHistory(router));
+// Number fields step by the value's size (WebSharedComponents/assets/js/numberSteps.js); embedding apps keep step 1.
+app.provide(ADAPTIVE_NUMBER_STEPS, true);
+// The designs kept in this browser for the flow's Continue menu (design-flow P15).
+startLocalAutosave(router);
 app.mount("#app");
 
 // If Kirchhoff opened us to design a magnetic, wire the cross-origin handoff (no-op otherwise).
 installKirchhoffHandoff(router);
+// If another page (Henry's run page) opened us to show a design (?handoff=mas), take its MAS (no-op otherwise).
+installMasHandoff(router);
 
 router.afterEach((to, from, failure) => {
     if (failure != null && lastNavigationStarted === to) lastNavigationStarted = null;

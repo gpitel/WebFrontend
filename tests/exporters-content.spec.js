@@ -107,6 +107,12 @@ async function downloadToString(page, clickable, timeoutMs = 20000) {
   return { filename: download.suggestedFilename(), body, path: tmpPath };
 }
 
+// The circuit-simulator exports fit the AC-resistance ladder over 40 frequencies with the width-cell
+// winding-loss model (MKF ce494f39, an accepted accuracy cost): about 17-21 s per export in node on
+// 2026-11-29, past the 15 s these tests used to wait. The button shows a spinner meanwhile (EC-BUSY1).
+// Alf, 2026-11-29: wait 60 s.
+const EXPORT_DOWNLOAD_TIMEOUT_MS = 60000;
+
 // ── MAS JSON content ──────────────────────────────────────────────────────
 
 test.describe('Exporter content — MAS JSON', () => {
@@ -150,7 +156,7 @@ test.describe('Exporter content — LTspice', () => {
 
     const btn = await findLtSpiceButton(page);
     expect(btn).not.toBeNull();
-    const dl = await downloadToString(page, btn, 15000);
+    const dl = await downloadToString(page, btn, EXPORT_DOWNLOAD_TIMEOUT_MS);
 
     if (/\.cir$/i.test(dl.filename)) {
       expect(dl.body).toMatch(/\.SUBCKT/i);
@@ -193,7 +199,7 @@ test.describe('Exporter content — NgSpice', () => {
 
     const btn = await findNgSpiceButton(page);
     expect(btn).not.toBeNull();
-    const dl = await downloadToString(page, btn, 15000);
+    const dl = await downloadToString(page, btn, EXPORT_DOWNLOAD_TIMEOUT_MS);
 
     const exports = await page.evaluate(() => window.__subcircuitExports);
     expect(exports.map(e => e.simulator)).toEqual(['NgSpice']);
@@ -223,10 +229,58 @@ test.describe('Exporter content — SIMBA', () => {
 
     const btn = await findSimbaButton(page);
     expect(btn).not.toBeNull();
-    const dl = await downloadToString(page, btn, 15000);
+    const dl = await downloadToString(page, btn, EXPORT_DOWNLOAD_TIMEOUT_MS);
 
     const bytes = fs.statSync(dl.path).size;
     expect(bytes).toBeGreaterThan(100);
     await ss(page, 'SB1-downloaded');
+  });
+});
+
+// ── Busy state while an export runs (ABT #2582) ───────────────────────────
+
+test.describe('Exporter busy state — circuit simulators', () => {
+  test.describe.configure({ timeout: 120000 });
+
+  // A subcircuit export can take many seconds. The button must stay disabled, with a
+  // spinner, until the file is produced, and only then come back. The export is held
+  // open by the test, so the check does not depend on how long MKF takes.
+  test('EC-BUSY1: NgSpice button stays disabled with a spinner until its download is produced', async ({ page }) => {
+    await setupCompleteMagnetic(page);
+    await openModal(page, 'Circuit-Simulators-exports-modal-button');
+
+    await page.evaluate(() => {
+      const pinia = document.querySelector('#app').__vue_app__.config.globalProperties.$pinia;
+      const taskQueue = pinia._s.get('taskQueue');
+      const original = taskQueue.exportMagneticAsSubcircuit;
+      let release;
+      window.__exportHeld = new Promise((resolve) => { release = resolve; });
+      window.__releaseExport = release;
+      window.__exportCalls = 0;
+      taskQueue.exportMagneticAsSubcircuit = async (...args) => {
+        window.__exportCalls += 1;
+        await window.__exportHeld;
+        return original(...args);
+      };
+    });
+
+    const btn = page.locator('.p-dialog button').filter({ hasText: /NgSpice/i }).first();
+    await expect(btn).toBeEnabled();
+    const downloadPromise = page.waitForEvent('download', { timeout: 60000 });
+    await btn.click();
+
+    await page.waitForFunction(() => window.__exportCalls === 1, null, { timeout: 5000 });
+    await expect(btn).toBeDisabled();
+    await expect(btn.locator('.pi-spinner')).toBeVisible();
+    // The old button re-enabled itself after 2 s whatever the export was doing.
+    await pause(page, 3000, 'mechanical: past the old 2 s re-enable');
+    await expect(btn, 'still disabled while the export is running').toBeDisabled();
+
+    await page.evaluate(() => window.__releaseExport());
+    const download = await downloadPromise;
+    expect(download.suggestedFilename()).toMatch(/\.cir$/i);
+    await expect(btn).toBeEnabled({ timeout: 10000 });
+    await expect(btn.locator('.pi-spinner')).toHaveCount(0);
+    expect(await page.evaluate(() => window.__exportCalls)).toBe(1);
   });
 });

@@ -5,6 +5,7 @@
 // the step threw on every render: an empty page on prod, a recursive-update
 // crash in dev. These tests open the step from each hand-off the DMC wizard
 // produces and check it renders the requirement index without any error.
+import { reviewSpecsBtn } from './utils/flowDriver.js';
 import { test, expect } from './_coverage.js';
 import { openWizard, runAnalytical, tryWaitForURL, pause, softVisible, switchToIKnowMode } from './utils.js';
 
@@ -31,7 +32,7 @@ async function openReviewSpecs(page, { singleLine = false, iKnow = false } = {})
     }
     if (iKnow) await switchToIKnowMode(page);
     await runAnalytical(page, 30000);
-    await page.locator('button').filter({ hasText: 'Review Specs' }).first().click();
+    await reviewSpecsBtn(page).click();
     await tryWaitForURL(page, '**/magnetic_tool**', 60000);
     await page.locator(`[data-cy="${LABEL}-${REQUIRED[0]}-required-button"]`).waitFor({ state: 'visible', timeout: 30000 });
 }
@@ -97,7 +98,7 @@ test('DMC-REVIEW-2: changing the wiring technology of a wound DMC resets it to t
         wiringTechnology: 'printed',
         coreName: 'DummyCore',
         turnsDescription: null,
-        windings: [{ name: 'Primary', isolationSide: 'primary' }],
+        windings: [{ name: 'Winding 1', isolationSide: 'primary' }],
     });
     expect(errors).toEqual([]);
 });

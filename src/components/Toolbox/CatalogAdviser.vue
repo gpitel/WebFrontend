@@ -1,18 +1,24 @@
 <script setup>
 import { useMasStore } from '../../stores/mas'
 import { useAdviseCacheStore } from '../../stores/adviseCache'
+import { useTaskQueueStore } from '../../stores/taskQueue'
 import Slider from '@vueform/slider'
 import { removeTrailingZeroes, toTitleCase, toCamelCase, deepCopy } from 'WebSharedComponents/assets/js/utils.js'
+import { currentSignRefusalOf, CurrentSignCalculation } from 'WebSharedComponents/assets/js/currentSignRefusal.js'
+import CurrentSignOffer from 'WebSharedComponents/Common/CurrentSignOffer.vue'
 import Advise from './CatalogAdviser/Advise.vue'
 import { useCatalogStore } from '../../stores/catalog'
+import { useAuthStore } from '../../stores/auth'
+import { fetchCmcCatalogLines, CatalogSignInRequired } from '../../services/cmcCatalog'
+import CatalogSignIn from './CatalogSignIn.vue'
 </script>
 
 <script>
 
-// Which catalog URL is currently loaded into the WASM magnetics cache.
+// Whether the catalogue is loaded into the WASM magnetics cache.
 // Module scope on purpose: it lives exactly as long as the engine worker
 // (both reset together on a full page load), so no store persistence.
-let loadedCatalogUrl = null;
+let catalogLoaded = false;
 
 const style = getComputedStyle(document.body);
 const theme = {
@@ -60,12 +66,24 @@ export default {
         const masStore = useMasStore();
 
         const catalogStore = useCatalogStore();
+        const authStore = useAuthStore();
+        const taskQueueStore = useTaskQueueStore();
 
         const loading = false;
 
         return {
             adviseCacheStore,
             catalogStore,
+            authStore,
+            taskQueueStore,
+            // The backend refused the catalogue (401): show the sign-in state.
+            signInRequired: false,
+            // Why the last search failed (catalogue fetch or engine), shown in
+            // place of the no-results banner.
+            searchError: '',
+            // Set instead of searchError when the engine refused a winding's current for its sign: the page
+            // offers to invert it (ABT #3527).
+            currentSignRefusal: null,
             masStore,
             loading,
             hasSearched: false,
@@ -102,7 +120,14 @@ export default {
 
         }
     },
-    watch: { 
+    watch: {
+        // Signing in from this page (or the header) runs the search the
+        // signed-out visitor could not.
+        'authStore.isLoggedIn'(loggedIn) {
+            if (loggedIn && this.signInRequired) {
+                this.calculateAdvisedMagnetics();
+            }
+        },
     },
     created () {
     },
@@ -199,35 +224,27 @@ export default {
         calculateAdvisedMagnetics() {
             this.catalogStore.advises = [];
             this.catalogStore.advisesKey = "";
+            this.signInRequired = false;
+            this.searchError = '';
+            this.currentSignRefusal = null;
             this.loading = true;
             this.calculateAdvisedMagneticsFromWasmCache();
         },
-        // Load the catalog NDJSON into the engine's magnetics cache. Runs once
-        // per catalog URL per page load; every entry must load or we throw —
-        // a corrupt catalog line is a bug to surface, not skip (an entry that
-        // silently vanishes from the adviser is undiagnosable).
+        // Load the private catalogue (backend, signed-in users only) into the
+        // engine's magnetics cache. Runs once per page load; every entry must
+        // load or we throw — a corrupt catalog line is a bug to surface, not
+        // skip (an entry that silently vanishes from the adviser is
+        // undiagnosable). Throws CatalogSignInRequired when signed out.
         async ensureCatalogCache(mkf) {
-            const url = this.catalogStore.catalogUrl || '/cmcs.ndjson';
-            if (loadedCatalogUrl === url) return;
-            const response = await fetch(url);
-            if (!response.ok) {
-                throw new Error(`Catalog fetch failed: ${url} -> HTTP ${response.status}`);
-            }
-            const text = await response.text();
-            if (text.startsWith('<')) {
-                throw new Error(`Catalog URL ${url} returned HTML — the NDJSON is not being served`);
-            }
-            const lines = text.split('\n').filter((line) => line.trim());
-            if (lines.length === 0) {
-                throw new Error(`Catalog ${url} contains no entries`);
-            }
+            if (catalogLoaded) return;
+            const lines = await fetchCmcCatalogLines();
             const windingCounts = new Set();
             for (const [index, line] of lines.entries()) {
                 let magnetic;
                 try {
                     magnetic = JSON.parse(line);
                 } catch (parseError) {
-                    throw new Error(`Catalog line ${index + 1} of ${url} is not valid JSON: ${parseError.message}`);
+                    throw new Error(`Catalog line ${index + 1} is not valid JSON: ${parseError.message}`);
                 }
                 const key = magnetic?.manufacturerInfo?.reference || `catalog-${index}`;
                 // Entries ship fully expanded (processed core + turns), so no
@@ -244,7 +261,7 @@ export default {
                 }
             }
             this.$stateStore.catalogAvailableWindingCounts = [...windingCounts].sort((a, b) => a - b);
-            loadedCatalogUrl = url;
+            catalogLoaded = true;
         },
         async calculateAdvisedMagneticsFromWasmCache() {
             try {
@@ -311,8 +328,19 @@ export default {
                     this.$emit('canContinue', false, ['No catalog magnetic meets the requirements.']);
                 }
             } catch (error) {
+                if (error instanceof CatalogSignInRequired) {
+                    this.signInRequired = true;
+                    this.$emit('canContinue', false, ['Sign in to search the common-mode choke catalogue.']);
+                    return;
+                }
                 console.error('[CatalogAdviser] WASM advise failed:', error);
-                this.$emit('canContinue', false, [`The catalog search failed: ${error?.message ?? String(error)}`]);
+                this.currentSignRefusal = currentSignRefusalOf(error);
+                if (this.currentSignRefusal != null) {
+                    this.$emit('canContinue', false, ['At least one current has the wrong sign. Invert it on this page, or correct it in the operating points step.']);
+                    return;
+                }
+                this.searchError = `The catalog search failed: ${error?.message ?? String(error)}`;
+                this.$emit('canContinue', false, [this.searchError]);
             } finally {
                 this.loading = false;
                 this.hasSearched = true;
@@ -382,10 +410,23 @@ export default {
                 <div class="row" v-if="loading" >
                     <img data-cy="magneticAdviser-loading" class="mx-auto d-block col-12" alt="loading" style="width: auto; height: 20%;" :src="$settingsStore.loadingGif">
                 </div>
-                <p v-if="resultsMessage && !loading" class="px-2 pt-2 mb-1 small text-color-secondary">{{ resultsMessage }}</p>
+                <CatalogSignIn v-if="signInRequired && !loading" :dataTestLabel="dataTestLabel" action="search"/>
+                <CurrentSignOffer
+                    v-else-if="currentSignRefusal != null && !loading"
+                    class="catalog-current-sign-offer"
+                    :dataTestLabel="dataTestLabel"
+                    :refusal="currentSignRefusal"
+                    :calculation="CurrentSignCalculation.inputsAdviser"
+                    :masStore="masStore"
+                    :taskQueueStore="taskQueueStore"
+                    @inverted="calculateAdvisedMagnetics"
+                    @outdated="currentSignRefusal = null"
+                />
+                <div v-else-if="searchError && !loading" :data-cy="dataTestLabel + '-error'" class="alert alert-warning mx-2 mt-2">{{ searchError }}</div>
+                <p v-else-if="resultsMessage && !loading" class="px-2 pt-2 mb-1 small text-color-secondary">{{ resultsMessage }}</p>
                 <div class="col-12 row advises">
                     <!-- No-results banner -->
-                    <div v-if="hasSearched && !loading && catalogStore.advises.length === 0"
+                    <div v-if="hasSearched && !loading && !signInRequired && !searchError && currentSignRefusal == null && catalogStore.advises.length === 0"
                          class="col-12 text-center py-5">
                         <i class="pi pi-ban text-5xl text-danger"></i>
                         <p class="mt-3 fw-semibold">No choke available in the catalog for your requirements.</p>
@@ -424,6 +465,14 @@ export default {
     float: left;
     text-align: center;
     overflow-y: auto; 
+}
+
+/* This page's background is the info colour: the offer's text is not readable on it. */
+.catalog-current-sign-offer {
+    margin: 0.5rem;
+    border-radius: 4px;
+    background: var(--p-dark);
+    color: var(--p-white);
 }
 
 .slider {

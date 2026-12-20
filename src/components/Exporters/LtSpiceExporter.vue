@@ -7,6 +7,8 @@ import { useTaskQueueStore } from '../../stores/taskQueue'
 
 export default {
     props: {
+        // The button's text where the page already says what the file is (Release).
+        label: { type: String, default: null },
         dataTestLabel: {
             type: String,
             default: '',
@@ -40,15 +42,20 @@ export default {
     computed: {
     },
     methods: {
-        onClick() {
+        async onClick() {
+            // The export can take several seconds: the button stays disabled, with a spinner,
+            // until the file has been produced (ABT #2582).
             this.exported = true
-            if (this.isSymbol) {
-                setTimeout(() => this.createLtSpiceSymbol(), 20);
+            try {
+                if (this.isSymbol) {
+                    await this.createLtSpiceSymbol();
+                }
+                else {
+                    await this.createLtSpiceSubcircuit();
+                }
+            } finally {
+                this.exported = false
             }
-            else {
-                setTimeout(() => this.createLtSpiceSubcircuit(), 20);
-            }
-            setTimeout(() => this.exported = false, 2000);
         },
         async createLtSpiceSubcircuit() {
             try {
@@ -94,7 +101,8 @@ export default {
             :class="classProp"
             @click="onClick"
         >
-            {{isSymbol? 'Download magnetic symbol for LtSpice' : 'Download magnetic subcircuit for LtSpice'}}
+            <i v-if="exported" class="pi pi-spin pi-spinner mr-2" aria-hidden="true"></i>
+            {{ label ?? (isSymbol? 'Download magnetic symbol for LtSpice' : 'Download magnetic subcircuit for LtSpice') }}
         </button>
     </div>
 </template>

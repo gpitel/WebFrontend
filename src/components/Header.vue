@@ -4,12 +4,19 @@ import { useHistoryStore } from '/MagneticBuilder/src/stores/history'
 import { useTaskQueueStore } from '../stores/taskQueue'
 import { useAuthStore } from '../stores/auth'
 import { useCloudDesignStore } from '../stores/cloudDesign'
-import { loadMasIntoApp, describeNonMasDocument } from '../services/loadMasIntoApp'
+import { loadMasFile } from '../services/loadMasFile'
 import { defineAsyncComponent } from "vue";
 import { useElementVisibility  } from '@vueuse/core'
 import { ref } from 'vue'
 import { startTourForContext } from '../tours'
+import { designFlow, DesignFlow, FLOW_STAGE_ROUTES } from '../assets/js/designFlow.js'
+import FlowHistoryControls from './FlowHistoryControls.vue'
+import FlowDesignMenus from './FlowDesignMenus.vue'
+// Opened only in the design flow: loaded when first shown, not with every page's header.
+const MagneticBuilderSettings = defineAsyncComponent(() => import('./Toolbox/Settings/MagneticBuilderSettings.vue'))
+const baseUrl = import.meta.env.BASE_URL
 import '../assets/scss/custom.scss'
+import { apiErrorText } from '../services/apiErrorText'
 </script>
 
 <script>
@@ -34,6 +41,7 @@ export default {
         const cloudDesignStore = useCloudDesignStore();
         const loading = false;
         const loadingMasFileName = null;
+        const flowSettingsVisible = false;
         const bugReporterVisible = false;
         const accountModalVisible = false;
         // The topology wizards, grouped by converter family behind fly-out submenus
@@ -47,6 +55,7 @@ export default {
             cloudDesignStore,
             loading,
             loadingMasFileName,
+            flowSettingsVisible,
             bugReporterVisible,
             accountModalVisible,
             savingToCloud: false,
@@ -198,45 +207,24 @@ export default {
             // the whole time, or picking a file looks like it did nothing.
             this.loading = true;
             this.loadingMasFileName = file.name;
-            const fr = new FileReader();
-
-            fr.onload = async (e) => {
-                // Every failure here is reported to the USER, not only to the
-                // console: a file that silently does nothing is indistinguishable
-                // from a broken app. loadMasIntoApp rejects non-MAS documents with
-                // a message naming what is wrong with the file.
-                try {
-                    const newMas = JSON.parse(e.target.result);
-                    // Reject before touching any store: a file we cannot load must
-                    // leave the current design — and its cloud link — untouched.
-                    const notMas = describeNonMasDocument(newMas);
-                    if (notMas != null) {
-                        throw new Error(`This file is not a MAS design: ${notMas}`);
-                    }
-                    // A file import is a new working design, not the linked cloud one.
-                    this.cloudDesignStore.unlink();
-                    await loadMasIntoApp(newMas, {
-                        masStore: this.masStore,
-                        stateStore: this.$stateStore,
-                        userStore: this.$userStore,
-                        taskQueueStore: this.taskQueueStore,
-                        router: this.$router,
-                        route: this.$router.currentRoute.value,
-                    });
-                } catch (error) {
-                    console.error(error);
-                    const reason = error instanceof SyntaxError
-                        ? 'the file is not valid JSON.'
-                        : error.message;
-                    window.alert(`Could not load this file: ${reason}`);
-                } finally {
-                    this.loading = false;
-                    this.loadingMasFileName = null;
-                    // Let the same file be picked again (an unchanged input fires no change).
-                    input.value = '';
-                }
-            };
-            fr.readAsText(file, "UTF-8");  // ABT #2544: a MAS file is JSON, which is UTF-8
+            loadMasFile(file, {
+                masStore: this.masStore,
+                stateStore: this.$stateStore,
+                userStore: this.$userStore,
+                taskQueueStore: this.taskQueueStore,
+                cloudDesignStore: this.cloudDesignStore,
+                router: this.$router,
+            }).catch((error) => {
+                // Every failure is reported to the USER, not only to the console: a file that
+                // silently does nothing is indistinguishable from a broken app.
+                console.error(error);
+                window.alert(`Could not load this file: ${error.message}`);
+            }).finally(() => {
+                this.loading = false;
+                this.loadingMasFileName = null;
+                // Let the same file be picked again (an unchanged input fires no change).
+                input.value = '';
+            });
         },
         onLoggedIn() {
             // Post-login hook: settings sync starts lazily from main.js watcher.
@@ -276,7 +264,7 @@ export default {
                 }
                 else {
                     console.error("Cloud save failed:", error);
-                    window.alert("Could not save to your account: " + (error.response?.data?.detail || error.message));
+                    window.alert("Could not save to your account: " + apiErrorText(error));
                 }
             } finally {
                 this.savingToCloud = false;
@@ -346,7 +334,8 @@ export default {
 </script>
 
 <template>
-    <nav class="navbar navbar-expand-xl mb-1 om-header" id="header_wrapper">
+    <!-- Fixed, so print would repeat it over the top of every page of the datasheet. -->
+    <nav class="navbar navbar-expand-xl mb-1 om-header d-print-none" :class="{ 'om-header-flow': designFlow === DesignFlow.Bench }" id="header_wrapper">
         <div class="container-fluid">
             <button
                 data-cy="Header-logo-home-link"
@@ -387,7 +376,12 @@ export default {
                             {{"Alf's Musings"}}
                         </a>
                     </li>
-                    <li class="nav-item dropdown" @click.stop>
+                    <!-- The design flow's New and Continue (design-flow P15) take the place of New Magnetic and Continue design. -->
+                    <li v-if="designFlow === DesignFlow.Bench" class="nav-item d-flex align-items-center mx-1" data-cy="Header-flow-design-menus">
+                        <FlowDesignMenus dataTestLabel="Header" />
+                        <router-link class="nav-link px-2 text-nowrap d-inline-flex align-items-center" to="/library" data-cy="Header-library-link"><i class="mr-1 pi pi-book"></i>Library</router-link>
+                    </li>
+                    <li v-if="designFlow !== DesignFlow.Bench" class="nav-item dropdown" @click.stop>
                         <a
                             data-cy="Header-new-magnetic-toggle"
                             :class="headerTogglerIsVisible? '' : 'mx-1'"
@@ -501,7 +495,27 @@ export default {
                         </li>
                       </ul>
                     </li>
-                    <li v-if="$stateStore.isAnyDesignLoaded() && $route.name != 'MagneticTool'" class="nav-item">
+                    <li v-if="designFlow === DesignFlow.Bench" class="nav-item d-flex align-items-center mx-1" data-cy="Header-flow-history">
+                        <!-- The design flow's one history: screens and changes (design-flow P6). -->
+                        <FlowHistoryControls dataTestLabel="Header" />
+                    </li>
+                    <li v-if="designFlow === DesignFlow.Bench" class="nav-item d-flex align-items-center mx-1">
+                        <!-- The design flow's Settings (the builder's: drawing, simulation, models); classic opens it from the tool menu. -->
+                        <button type="button" class="btn btn-sm btn-outline-secondary" title="Settings" aria-label="Settings" data-cy="Header-settings-button" @click="flowSettingsVisible = true"><i class="pi pi-cog"></i></button>
+                        <MagneticBuilderSettings v-model:visible="flowSettingsVisible" dataTestLabel="Header" modalName="Header-SettingsModal" />
+                    </li>
+                    <!-- The stages have their own bar, whose Build is this link. -->
+                    <li v-if="designFlow === DesignFlow.Bench && !FLOW_STAGE_ROUTES.includes($route.name)" class="nav-item">
+                        <button
+                            data-cy="Header-build-bench-link"
+                            :class="headerTogglerIsVisible? 'w-100' : 'mx-1' "
+                            class="nav-link w-100 px-2"
+                            @click="$router.push(`${baseUrl}build`)"
+                        >
+                            <i class="mr-2 pi pi-objects-column"></i>{{'Build bench'}}
+                        </button>
+                    </li>
+                    <li v-if="designFlow !== DesignFlow.Bench && $stateStore.isAnyDesignLoaded() && $route.name != 'MagneticTool'" class="nav-item">
                         <span class="nav-item">
                             <button
                                 data-cy="Header-donate-link"
@@ -781,6 +795,72 @@ export default {
         font-size: 1.05rem;
     }
     .om-header .navbar-brand { font-size: 1.25rem !important; }
+
+    /* The design flow's header: one line, the same height on every stage, so the stage bar under it never moves
+       (ABT #3582). Narrower than this it is the folded menu. */
+    @media (min-width: 1200px) {
+        .om-header-flow {
+            height: 56px;
+            padding-top: 0;
+            padding-bottom: 0;
+        }
+        .om-header-flow .om-logo {
+            height: 36px;
+        }
+        .om-header-flow .navbar-nav {
+            align-items: center;
+        }
+        .om-header-flow .navbar-nav > .nav-item + .nav-item,
+        .om-header-flow .navbar-nav.ms-auto > .nav-item + .nav-item {
+            margin-left: 0;
+        }
+        .om-header-flow .navbar-nav > .nav-item > .nav-link,
+        .om-header-flow .navbar-nav > .nav-item > .nav-item > .nav-link {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.3rem;
+            width: auto !important;
+            margin: 0 !important;
+            padding: 0.3rem 0.5rem !important;
+            font-size: 0.875rem !important;
+            white-space: nowrap;
+        }
+        .om-header-flow .navbar-nav > .nav-item > .nav-link i,
+        .om-header-flow .navbar-nav > .nav-item > .nav-item > .nav-link i {
+            margin: 0 !important;
+        }
+        .om-header-flow .om-nav-btn,
+        .om-header-flow .om-help-btn,
+        .om-header-flow .om-donate-btn,
+        .om-header-flow .om-bug-btn,
+        .om-header-flow .om-github-btn {
+            background: transparent !important;
+            border-color: transparent !important;
+        }
+        .om-header-flow .om-load-btn {
+            color: var(--p-white) !important;
+            background: transparent !important;
+            border-color: var(--p-gray-700) !important;
+            border-radius: 5px !important;
+        }
+    }
+
+    /* On small desktops the words stay and their pictures go; a long account name is shortened. */
+    @media (min-width: 1200px) and (max-width: 1399.98px) {
+        .om-header-flow .navbar-nav > .nav-item > .nav-link,
+        .om-header-flow .navbar-nav > .nav-item > .nav-item > .nav-link {
+            padding: 0.3rem 0.35rem !important;
+        }
+        .om-header-flow .nav-link:not(.om-github-btn) > i:not(.pi-exclamation-triangle) {
+            display: none;
+        }
+        .om-header-flow .navbar-nav > .nav-item > .om-account-btn {
+            display: inline-block;
+            max-width: 7rem;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+    }
 
     /* Brand text — gradient teal, modern tracking */
     .om-header .navbar-brand {

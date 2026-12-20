@@ -156,16 +156,6 @@ export default {
         },
 
     },
-    created () {
-        for (var i = 0; i < this.masStore.mas.inputs.designRequirements.turnsRatios[i] + 1; i++) {
-            if (i < this.masStore.mas.magnetic.coil.functionalDescription.length) {
-                newElementsCoil.push(this.masStore.mas.magnetic.coil.functionalDescription[i]);
-            }
-            else {
-                newElementsCoil.push({'name': 'Winding ' + (i + 1)});
-            }
-        }
-    },
     mounted () {
         this.masStore.$subscribe((mutation, state) => {
             this.emitCanContinue(state);
@@ -271,7 +261,16 @@ export default {
                         newElementsCoil.push(this.masStore.mas.magnetic.coil.functionalDescription[i]);
                     }
                     else {
-                        newElementsCoil.push({'name': 'Winding ' + (i + 1)});
+                        // A complete winding with no wire chosen yet (wire: ""), as the
+                        // first winding of a new design starts. A bare {name} is not a MAS
+                        // winding; it only worked where checkAndFixMas repaired it later.
+                        newElementsCoil.push({
+                            name: 'Winding ' + (i + 1),
+                            numberTurns: 1,
+                            numberParallels: 1,
+                            isolationSide: isolationSideOrdered[i].toLowerCase(),
+                            wire: "",
+                        });
                     }
                 }
                 for (var operationPointIndex = 0; operationPointIndex < this.masStore.mas.inputs.operatingPoints.length; operationPointIndex++) {
@@ -512,7 +511,8 @@ export default {
 
                     <ArrayDimensionWithTolerance class="border-bottom-1 border-solid border-300 py-2"
                         :style = "$styleStore.designRequirements.inputBorderColor"
-                        v-if="!masStore.hasMirroredWindings && masStore.mas.inputs.designRequirements.turnsRatios != null && masStore.mas.inputs.designRequirements.turnsRatios.length > 0"
+                        v-if="!masStore.hasMirroredWindings && masStore.mas.inputs.designRequirements.turnsRatios != null"
+                        :referenceWinding="true"
                         :name="'turnsRatios'"
                         :dataTestLabel="dataTestLabel + '-TurnsRatios'"
                         :defaultField="'nominal'"
@@ -1613,6 +1613,11 @@ export default {
 @media (max-width: 600px) {
     .dr-container {
         padding: 0.5rem 0 1.25rem;
+    }
+    /* Two bounds side by side cut their numbers: each takes a row (ABT #3605). */
+    .dr-detail-body :deep(.dwt-field:has(.dwt-group)) {
+        flex-basis: 100% !important;
+        max-width: none !important;
     }
     .dr-detail-panel {
         --dr-gutter: 0.85rem;
